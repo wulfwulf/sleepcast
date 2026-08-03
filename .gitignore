@@ -1,6 +1,10 @@
 # sleepcast
 Sleep-cast.md
 
+# Audio
+*.mp3
+*.wav
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
