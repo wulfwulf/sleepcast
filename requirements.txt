@@ -1,0 +1,2 @@
+dbus-next==0.2.3
+python-vlc==3.0.21203
