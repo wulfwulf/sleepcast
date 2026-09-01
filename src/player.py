@@ -47,9 +47,19 @@ class AudioPlayer:
             self.player.volume = 50
         
         self.player.play(str(file_path))
+        self.player.pause = True
         self.current_file = file_path
         self.is_paused = True
-        self.player.pause = True
+        
+        # Wait for duration to load
+        import time
+        for _ in range(50):  # Try for up to 5 seconds
+            try:
+                if self.player.duration and self.player.duration > 0:
+                    break
+            except:
+                pass
+            time.sleep(0.1)
     
     def play(self):
         """Start playback."""
@@ -141,8 +151,18 @@ class AudioPlayer:
     
     def restart(self):
         """Restart the current file from the beginning (paused)."""
-        if self.current_file:
-            self.load_file(self.current_file)
+        if self.current_file and self.player:
+            try:
+                # Seek to beginning
+                self.player.seek(0, reference="absolute")
+                self.player.pause = True
+                self.is_paused = True
+            except:
+                # If seek fails, try reloading
+                try:
+                    self.load_file(self.current_file)
+                except:
+                    pass
     
     def stop(self):
         """Stop playback and unload file."""

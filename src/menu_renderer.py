@@ -127,11 +127,14 @@ class PlaybackUI:
         image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
         draw = ImageDraw.Draw(image)
         
-        # File name at top with play/pause icon
+        # File name at top
         file_name = player.current_file.stem if player.current_file else "No file"
-        play_icon = "▶" if not player.is_paused else "⏸"
-        header = f"{play_icon} {file_name}"
-        draw.text((self.PADDING, self.PADDING), header, fill=self.COLOR_TEXT, font=self.font_large)
+        draw.text((self.PADDING, self.PADDING), file_name, fill=self.COLOR_TEXT, font=self.font_large)
+        
+        # Play/pause icon in center
+        center_x = self.WIDTH // 2
+        center_y = self.HEIGHT // 2
+        self._draw_play_pause_icon(draw, center_x, center_y, player.is_paused)
         
         # Progress bar at bottom
         y_progress = self.HEIGHT - 30
@@ -166,6 +169,33 @@ class PlaybackUI:
         
         return image
     
+    def _draw_play_pause_icon(self, draw, center_x, center_y, is_paused):
+        """
+        Draw play or pause icon in ASCII art.
+        
+        Args:
+            draw: ImageDraw object
+            center_x: X coordinate for center
+            center_y: Y coordinate for center
+            is_paused: True for pause icon, False for play icon
+        """
+        if is_paused:
+            # Pause icon: two vertical bars
+            icon_text = "| |"
+        else:
+            # Play icon: triangle pointing right
+            icon_text = "▸"
+        
+        # Get text bbox to center it properly
+        bbox = draw.textbbox((0, 0), icon_text, font=self.font_large)
+        text_width = bbox[2] - bbox[0]
+        text_height = bbox[3] - bbox[1]
+        
+        x = center_x - text_width // 2
+        y = center_y - text_height // 2
+        
+        draw.text((x, y), icon_text, fill=self.COLOR_TEXT, font=self.font_large)
+    
     def _draw_volume_popup(self, draw, volume):
         """
         Draw volume control popup.
@@ -185,11 +215,8 @@ class PlaybackUI:
             outline=self.COLOR_VOLUME_BG
         )
         
-        # Speaker icon
-        draw.text((popup_x + 10, popup_y + 10), "🔊", fill=self.COLOR_TEXT, font=self.font_large)
-        
         # Volume bar with segments
-        bar_y = popup_y + self.VOLUME_POPUP_HEIGHT - 15
+        bar_y = popup_y + self.VOLUME_POPUP_HEIGHT - 25
         bar_x = popup_x + 10
         bar_width = self.VOLUME_POPUP_WIDTH - 20
         segment_width = bar_width // self.VOLUME_SEGMENTS
@@ -215,6 +242,10 @@ class PlaybackUI:
                     outline=self.COLOR_VOLUME_BG
                 )
         
-        # Volume percentage
+        # Volume percentage - centered in popup
         volume_text = f"{volume}%"
-        draw.text((popup_x + 35, popup_y + 15), volume_text, fill=self.COLOR_TEXT, font=self.font_small)
+        bbox = draw.textbbox((0, 0), volume_text, font=self.font_large)
+        text_width = bbox[2] - bbox[0]
+        text_x = popup_x + (self.VOLUME_POPUP_WIDTH - text_width) // 2
+        text_y = popup_y + 15
+        draw.text((text_x, text_y), volume_text, fill=self.COLOR_TEXT, font=self.font_large)
