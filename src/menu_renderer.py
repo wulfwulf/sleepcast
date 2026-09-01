@@ -135,7 +135,7 @@ class PlaybackUI:
         # Play/pause icon in center
         center_x = self.WIDTH // 2
         center_y = self.HEIGHT // 2
-        self._draw_play_pause_icon(draw, center_x, center_y, player.is_paused)
+        self._draw_play_pause_icon(draw, center_x, center_y+20, player.is_paused)
         
         # Progress bar at bottom
         y_progress = self.HEIGHT - 30
@@ -182,7 +182,7 @@ class PlaybackUI:
         """
         if is_paused:
             # Pause icon: two vertical bars
-            icon_text = "⏸"
+            icon_text = "■"
         else:
             # Play icon: triangle pointing right
             icon_text = "▶︎"
