@@ -189,6 +189,11 @@ class SleepcastApp:
                 if self.state == MenuState.PLAYBACK:
                     current_time = time.time()
                     if current_time - self.last_playback_update >= 1.0:
+                        # Check if playback finished and restart if needed
+                        if self.player.is_playback_finished():
+                            print("Playback finished, restarting...")
+                            self.player.restart()
+                        
                         self.needs_redraw = True
                         self.last_playback_update = current_time
                 

@@ -20,7 +20,7 @@ class AudioPlayer:
         self.is_paused = True
         
         # Volume in range 0-100
-        self.player.volume = 100
+        self.player.volume = 50
     
     def load_file(self, file_path):
         """
@@ -37,14 +37,14 @@ class AudioPlayer:
         try:
             if self.player is None:
                 self.player = mpv.MPV()
-                self.player.volume = 100
+                self.player.volume = 50
             else:
                 # Test if player is still alive
                 _ = self.player.volume
         except:
             # Player is dead, create a new one
             self.player = mpv.MPV()
-            self.player.volume = 100
+            self.player.volume = 50
         
         self.player.play(str(file_path))
         self.current_file = file_path
@@ -72,17 +72,23 @@ class AudioPlayer:
     
     def skip_forward(self):
         """Skip forward by SKIP_FORWARD seconds."""
-        if self.player:
-            current_pos = self.get_current_position()
-            self.player.seek(current_pos + self.SKIP_FORWARD, reference="absolute")
+        if self.player and not self.is_playback_finished():
+            try:
+                current_pos = self.get_current_position()
+                self.player.seek(current_pos + self.SKIP_FORWARD, reference="absolute")
+            except:
+                pass
     
     def skip_backward(self):
         """Skip backward by SKIP_BACKWARD seconds."""
-        if self.player:
-            current_pos = self.get_current_position()
-            # Don't go below 0
-            new_pos = max(0, current_pos - self.SKIP_BACKWARD)
-            self.player.seek(new_pos, reference="absolute")
+        if self.player and not self.is_playback_finished():
+            try:
+                current_pos = self.get_current_position()
+                # Don't go below 0
+                new_pos = max(0, current_pos - self.SKIP_BACKWARD)
+                self.player.seek(new_pos, reference="absolute")
+            except:
+                pass
     
     def set_volume(self, volume):
         """
@@ -120,6 +126,23 @@ class AudioPlayer:
             except:
                 return 0.0
         return 0.0
+    
+    def is_playback_finished(self):
+        """Check if playback has finished (position >= duration)."""
+        if self.player and self.current_file:
+            try:
+                current_pos = self.get_current_position()
+                duration = self.get_duration()
+                # Consider finished if we're at or very close to the end
+                return duration > 0 and current_pos >= duration - 0.5
+            except:
+                return False
+        return False
+    
+    def restart(self):
+        """Restart the current file from the beginning (paused)."""
+        if self.current_file:
+            self.load_file(self.current_file)
     
     def stop(self):
         """Stop playback and unload file."""
