@@ -202,14 +202,18 @@ class PlaybackUI:
             seg_width = segment_width - gap
             
             if i < active_segments:
-                color = self.COLOR_VOLUME_BG
+                # Filled segment
+                draw.rectangle(
+                    [(seg_x, bar_y), (seg_x + seg_width, bar_y + 8)],
+                    fill=self.COLOR_VOLUME_BG
+                )
             else:
-                color = self.COLOR_DIVIDER
-            
-            draw.rectangle(
-                [(seg_x, bar_y), (seg_x + seg_width, bar_y + 8)],
-                fill=color
-            )
+                # Empty segment - background fill with border
+                draw.rectangle(
+                    [(seg_x, bar_y), (seg_x + seg_width, bar_y + 8)],
+                    fill=self.COLOR_BG,
+                    outline=self.COLOR_VOLUME_BG
+                )
         
         # Volume percentage
         volume_text = f"{volume}%"
