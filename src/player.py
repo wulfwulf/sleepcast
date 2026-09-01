@@ -149,19 +149,6 @@ class AudioPlayer:
                 return False
         return False
     
-    def restart(self):
-        """Restart the current file from the beginning (paused)."""
-        if self.current_file and self.player:
-            try:
-                # Always try to reload the file completely for a clean restart
-                file_path = self.current_file
-                self.player.play(str(file_path))
-                self.player.pause = True
-                self.is_paused = True
-                print(f"[Player] Restarted: {file_path.name}")
-            except Exception as e:
-                print(f"[Player] Error restarting: {e}")
-                pass
     
     def stop(self):
         """Stop playback and unload file."""

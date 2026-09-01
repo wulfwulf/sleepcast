@@ -189,13 +189,15 @@ class SleepcastApp:
                 if self.state == MenuState.PLAYBACK:
                     current_time = time.time()
                     if current_time - self.last_playback_update >= 1.0:
-                        # Check if playback finished and restart if needed
-                        is_finished = self.player.is_playback_finished()
-                        if is_finished:
-                            print("Playback finished, restarting...")
-                            self.player.restart()
+                        # Check if playback finished and exit to file browser
+                        if self.player.is_playback_finished():
+                            print("Playback finished, returning to file browser...")
+                            self._stop_playback()
+                            self.state = MenuState.FILE_BROWSER
+                            self.needs_redraw = True
+                        else:
+                            self.needs_redraw = True
                         
-                        self.needs_redraw = True
                         self.last_playback_update = current_time
                 
                 time.sleep(0.01)  # Small sleep to prevent CPU spinning
