@@ -149,13 +149,11 @@ class AudioPlayer:
                 
                 # If duration just dropped to 0 from non-zero, file finished
                 if self.last_duration > 0 and duration == 0:
-                    print(f"[Player] Detected finish: last_dur={self.last_duration}, cur_dur={duration}")
                     self.last_duration = duration
                     return True
                 
                 # Also check if we're at the end with valid duration
                 if duration > 0 and current_pos >= duration - 0.5:
-                    print(f"[Player] Detected finish: pos={current_pos:.2f}, dur={duration:.2f}")
                     self.last_duration = duration
                     return True
                 

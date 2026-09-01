@@ -190,17 +190,9 @@ class SleepcastApp:
                     current_time = time.time()
                     if current_time - self.last_playback_update >= 1.0:
                         # Check if playback finished and exit to file browser
-                        pos = self.player.get_current_position()
-                        dur = self.player.get_duration()
-                        is_finished = self.player.is_playback_finished()
-                        print(f"[Playback Check] pos={pos:.2f}, dur={dur:.2f}, finished={is_finished}")
-                        
-                        if is_finished:
-                            print(">>> Playback finished, stopping and returning to file browser...")
+                        if self.player.is_playback_finished():
                             self._stop_playback()
-                            print(f">>> State before change: {self.state}")
                             self.state = MenuState.FILE_BROWSER
-                            print(f">>> State after change: {self.state}")
                             self.needs_redraw = True
                         else:
                             self.needs_redraw = True
