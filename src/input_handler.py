@@ -17,6 +17,8 @@ class ButtonAction(Enum):
     """Button actions for the file browser."""
     UP = "up"
     DOWN = "down"
+    LEFT = "left"
+    RIGHT = "right"
     CONFIRM = "confirm"  # Enter a folder or select a file
     CANCEL = "cancel"    # Go back
 
@@ -65,6 +67,12 @@ class GamePi13InputHandler:
             
             self.buttons["DOWN"] = GPIOButton(self.GPIO_PINS["DOWN"])
             self.buttons["DOWN"].when_pressed = lambda: self._button_pressed(ButtonAction.DOWN)
+            
+            self.buttons["LEFT"] = GPIOButton(self.GPIO_PINS["LEFT"])
+            self.buttons["LEFT"].when_pressed = lambda: self._button_pressed(ButtonAction.LEFT)
+            
+            self.buttons["RIGHT"] = GPIOButton(self.GPIO_PINS["RIGHT"])
+            self.buttons["RIGHT"].when_pressed = lambda: self._button_pressed(ButtonAction.RIGHT)
             
             # Confirm (A button)
             self.buttons["CONFIRM"] = GPIOButton(self.GPIO_PINS["A"])

@@ -1,18 +1,26 @@
 """
-Main Sleepcast application - File Browser implementation (Step 1).
+Main Sleepcast application - File Browser and Playback Menu.
 """
 
 import time
 from pathlib import Path
+from enum import Enum
 
 from display import Display
 from file_browser import FileBrowser
-from menu_renderer import FileBrowserUI
+from menu_renderer import FileBrowserUI, PlaybackUI
 from input_handler import GamePi13InputHandler, ButtonAction
+from player import AudioPlayer
 
 
-class FileBrowserApp:
-    """Main application for file browser functionality."""
+class MenuState(Enum):
+    """Application menu states."""
+    FILE_BROWSER = "file_browser"
+    PLAYBACK = "playback"
+
+
+class SleepcastApp:
+    """Main application handling file browser and playback menus."""
     
     def __init__(self, music_directory=None):
         """
@@ -24,62 +32,147 @@ class FileBrowserApp:
         # Initialize hardware
         self.display = Display()
         self.input_handler = GamePi13InputHandler()
+        
+        # Initialize browser and player
         self.browser = FileBrowser(root_path=music_directory)
-        self.ui = FileBrowserUI()
+        self.player = AudioPlayer()
         
-        # Setup input callbacks
-        self.input_handler.on_action(ButtonAction.UP, self._on_up)
-        self.input_handler.on_action(ButtonAction.DOWN, self._on_down)
-        self.input_handler.on_action(ButtonAction.CONFIRM, self._on_confirm)
-        self.input_handler.on_action(ButtonAction.CANCEL, self._on_cancel)
+        # Initialize UI renderers
+        self.browser_ui = FileBrowserUI()
+        self.playback_ui = PlaybackUI()
         
-        # State
+        # State management
+        self.state = MenuState.FILE_BROWSER
         self.running = True
         self.needs_redraw = True
+        self.volume_adjustment_time = None
+        
+        # Setup input callbacks
+        self._setup_input_handlers()
+    
+    def _setup_input_handlers(self):
+        """Register callbacks for button actions."""
+        self.input_handler.on_action(ButtonAction.UP, self._on_up)
+        self.input_handler.on_action(ButtonAction.DOWN, self._on_down)
+        self.input_handler.on_action(ButtonAction.LEFT, self._on_left)
+        self.input_handler.on_action(ButtonAction.RIGHT, self._on_right)
+        self.input_handler.on_action(ButtonAction.CONFIRM, self._on_confirm)
+        self.input_handler.on_action(ButtonAction.CANCEL, self._on_cancel)
     
     def _on_up(self):
         """Handle up button press."""
-        print("UP pressed")
-        self.browser.move_up()
-        self.needs_redraw = True
+        if self.state == MenuState.FILE_BROWSER:
+            print("UP pressed")
+            self.browser.move_up()
+            self.needs_redraw = True
+        elif self.state == MenuState.PLAYBACK:
+            print("UP pressed - Volume up")
+            current_volume = self.player.get_volume()
+            self.player.set_volume(current_volume + 10)
+            self.volume_adjustment_time = time.time()
+            self.needs_redraw = True
     
     def _on_down(self):
         """Handle down button press."""
-        print("DOWN pressed")
-        self.browser.move_down()
-        self.needs_redraw = True
+        if self.state == MenuState.FILE_BROWSER:
+            print("DOWN pressed")
+            self.browser.move_down()
+            self.needs_redraw = True
+        elif self.state == MenuState.PLAYBACK:
+            print("DOWN pressed - Volume down")
+            current_volume = self.player.get_volume()
+            self.player.set_volume(current_volume - 10)
+            self.volume_adjustment_time = time.time()
+            self.needs_redraw = True
+    
+    def _on_left(self):
+        """Handle left button press."""
+        if self.state == MenuState.PLAYBACK:
+            print("LEFT pressed - Skip backward")
+            self.player.skip_backward()
+            self.needs_redraw = True
+    
+    def _on_right(self):
+        """Handle right button press."""
+        if self.state == MenuState.PLAYBACK:
+            print("RIGHT pressed - Skip forward")
+            self.player.skip_forward()
+            self.needs_redraw = True
     
     def _on_confirm(self):
         """Handle confirm/select button press."""
-        item = self.browser.select()
-        if item:
-            print(f"Selected: {item.name}")
-            if item.is_folder:
-                print(f"Entering folder: {item.path}")
-            else:
-                print(f"Selected file: {item.path}")
-        self.needs_redraw = True
+        if self.state == MenuState.FILE_BROWSER:
+            item = self.browser.select()
+            if item:
+                print(f"Selected: {item.name}")
+                if item.is_folder:
+                    print(f"Entering folder: {item.path}")
+                else:
+                    print(f"Starting playback: {item.path}")
+                    self._start_playback(item.path)
+            self.needs_redraw = True
+        elif self.state == MenuState.PLAYBACK:
+            print("CONFIRM pressed - Toggle play/pause")
+            self.player.toggle_pause()
+            self.needs_redraw = True
     
     def _on_cancel(self):
         """Handle cancel/back button press."""
-        print("CANCEL pressed")
-        if self.browser.back():
-            print("Going back...")
-        else:
-            print("At root directory, exiting...")
-            self.running = False
-        self.needs_redraw = True
+        if self.state == MenuState.FILE_BROWSER:
+            print("CANCEL pressed")
+            if self.browser.back():
+                print("Going back...")
+            else:
+                print("At root directory, exiting...")
+                self.running = False
+            self.needs_redraw = True
+        elif self.state == MenuState.PLAYBACK:
+            print("CANCEL pressed - Exiting playback")
+            self._stop_playback()
+            self.state = MenuState.FILE_BROWSER
+            self.needs_redraw = True
+    
+    def _start_playback(self, file_path):
+        """Start playback of a file."""
+        try:
+            self.player.load_file(file_path)
+            self.player.play()
+            self.state = MenuState.PLAYBACK
+            self.needs_redraw = True
+        except Exception as e:
+            print(f"Error loading file: {e}")
+    
+    def _stop_playback(self):
+        """Stop playback and clean up."""
+        try:
+            self.player.pause()
+            self.player.stop()
+        except:
+            pass
     
     def update(self):
         """Update display if needed."""
         if self.needs_redraw:
-            image = self.ui.render(self.browser)
+            if self.state == MenuState.FILE_BROWSER:
+                image = self.browser_ui.render(self.browser)
+            elif self.state == MenuState.PLAYBACK:
+                # Check if volume popup should still be shown
+                show_volume = False
+                if self.volume_adjustment_time is not None:
+                    elapsed = time.time() - self.volume_adjustment_time
+                    if elapsed < self.playback_ui.VOLUME_POPUP_DURATION:
+                        show_volume = True
+                    else:
+                        self.volume_adjustment_time = None
+                
+                image = self.playback_ui.render(self.player, show_volume=show_volume)
+            
             self.display.show(image)
             self.needs_redraw = False
     
     def run(self):
         """Main application loop."""
-        print("Starting Sleepcast File Browser")
+        print("Starting Sleepcast")
         print(f"Music directory: {self.browser.root_path}")
         print()
         
@@ -100,6 +193,7 @@ class FileBrowserApp:
     def cleanup(self):
         """Clean up resources."""
         print("Cleaning up...")
+        self._stop_playback()
         self.display.clear()
         self.display.close()
         self.input_handler.close()
@@ -114,7 +208,7 @@ def main():
     project_root = Path(__file__).parent.parent
     default_library = project_root / "library"
     
-    parser = argparse.ArgumentParser(description="Sleepcast File Browser")
+    parser = argparse.ArgumentParser(description="Sleepcast Audio Player")
     parser.add_argument(
         "--music-dir",
         type=str,
@@ -124,7 +218,7 @@ def main():
     
     args = parser.parse_args()
     
-    app = FileBrowserApp(music_directory=args.music_dir)
+    app = SleepcastApp(music_directory=args.music_dir)
     app.run()
 
 
