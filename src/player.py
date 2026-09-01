@@ -33,6 +33,19 @@ class AudioPlayer:
         if not file_path.exists():
             raise FileNotFoundError(f"File not found: {file_path}")
         
+        # Reinitialize player if it was terminated
+        try:
+            if self.player is None:
+                self.player = mpv.MPV()
+                self.player.volume = 100
+            else:
+                # Test if player is still alive
+                _ = self.player.volume
+        except:
+            # Player is dead, create a new one
+            self.player = mpv.MPV()
+            self.player.volume = 100
+        
         self.player.play(str(file_path))
         self.current_file = file_path
         self.is_paused = True
