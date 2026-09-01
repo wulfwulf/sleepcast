@@ -109,6 +109,7 @@ class PlaybackUI:
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
         self.font_large = ImageFont.truetype(str(font_path), size=20)
         self.font_small = ImageFont.truetype(str(font_path), size=14)
+        self.font_icon = ImageFont.truetype(str(font_path), size=60)  # 3x larger for play/pause
         
         # Volume popup state
         self.volume_popup_time = None
@@ -181,20 +182,20 @@ class PlaybackUI:
         """
         if is_paused:
             # Pause icon: two vertical bars
-            icon_text = "| |"
+            icon_text = "⏸"
         else:
             # Play icon: triangle pointing right
-            icon_text = "▸"
+            icon_text = "▶︎"
         
         # Get text bbox to center it properly
-        bbox = draw.textbbox((0, 0), icon_text, font=self.font_large)
+        bbox = draw.textbbox((0, 0), icon_text, font=self.font_icon)
         text_width = bbox[2] - bbox[0]
         text_height = bbox[3] - bbox[1]
         
         x = center_x - text_width // 2
         y = center_y - text_height // 2
         
-        draw.text((x, y), icon_text, fill=self.COLOR_TEXT, font=self.font_large)
+        draw.text((x, y), icon_text, fill=self.COLOR_TEXT, font=self.font_icon)
     
     def _draw_volume_popup(self, draw, volume):
         """

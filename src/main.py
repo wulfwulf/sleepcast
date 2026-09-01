@@ -190,7 +190,8 @@ class SleepcastApp:
                     current_time = time.time()
                     if current_time - self.last_playback_update >= 1.0:
                         # Check if playback finished and restart if needed
-                        if self.player.is_playback_finished():
+                        is_finished = self.player.is_playback_finished()
+                        if is_finished:
                             print("Playback finished, restarting...")
                             self.player.restart()
                         
