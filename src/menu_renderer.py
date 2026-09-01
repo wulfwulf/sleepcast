@@ -80,9 +80,4 @@ class FileBrowserUI:
                 draw.text((self.PADDING, y), prefix + item.name, fill=text_color, font=self.font)
                 y += self.LINE_HEIGHT
         
-        # Footer with instructions
-        y = self.HEIGHT - self.LINE_HEIGHT - self.PADDING
-        draw.line([(self.PADDING, y - 2), (self.WIDTH - self.PADDING, y - 2)], fill=self.COLOR_DIVIDER)
-        draw.text((self.PADDING, y + 2), "UP/DN Select  A Enter  B Back", fill=self.COLOR_TEXT, font=self.font)
-        
         return image
