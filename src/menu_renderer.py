@@ -3,6 +3,7 @@ UI rendering for the file browser.
 """
 
 from PIL import Image, ImageDraw, ImageFont
+from pathlib import Path
 
 
 class FileBrowserUI:
@@ -21,8 +22,9 @@ class FileBrowserUI:
     COLOR_DIVIDER = "#7F1437"
     
     def __init__(self):
-        # Load a larger font
-        self.font = ImageFont.load_default(size=20)
+        # Load JetBrains Mono font
+        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
+        self.font = ImageFont.truetype(str(font_path), size=20)
     
     def render(self, file_browser):
         """
