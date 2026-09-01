@@ -46,6 +46,7 @@ class SleepcastApp:
         self.running = True
         self.needs_redraw = True
         self.volume_adjustment_time = None
+        self.last_playback_update = 0
         
         # Setup input callbacks
         self._setup_input_handlers()
@@ -136,8 +137,8 @@ class SleepcastApp:
         """Start playback of a file."""
         try:
             self.player.load_file(file_path)
-            self.player.play()
             self.state = MenuState.PLAYBACK
+            self.last_playback_update = time.time()
             self.needs_redraw = True
         except Exception as e:
             print(f"Error loading file: {e}")
@@ -181,7 +182,16 @@ class SleepcastApp:
             self.needs_redraw = True
             
             while self.running:
+                # Update display if needed
                 self.update()
+                
+                # In playback mode, redraw every second to update time display
+                if self.state == MenuState.PLAYBACK:
+                    current_time = time.time()
+                    if current_time - self.last_playback_update >= 1.0:
+                        self.needs_redraw = True
+                        self.last_playback_update = current_time
+                
                 time.sleep(0.01)  # Small sleep to prevent CPU spinning
         
         except KeyboardInterrupt:
