@@ -11,6 +11,7 @@ from file_browser import FileBrowser
 from menu_renderer import FileBrowserUI, PlaybackUI
 from input_handler import GamePi13InputHandler, ButtonAction
 from player import AudioPlayer
+from backlight import BacklightControl
 
 
 class MenuState(Enum):
@@ -32,6 +33,7 @@ class SleepcastApp:
         # Initialize hardware
         self.display = Display()
         self.input_handler = GamePi13InputHandler()
+        self.backlight = BacklightControl()
         
         # Initialize browser and player
         self.browser = FileBrowser(root_path=music_directory)
@@ -59,6 +61,7 @@ class SleepcastApp:
         self.input_handler.on_action(ButtonAction.RIGHT, self._on_right)
         self.input_handler.on_action(ButtonAction.CONFIRM, self._on_confirm)
         self.input_handler.on_action(ButtonAction.CANCEL, self._on_cancel)
+        self.input_handler.on_action(ButtonAction.BACKLIGHT, self._on_backlight)
     
     def _on_up(self):
         """Handle up button press."""
@@ -132,6 +135,11 @@ class SleepcastApp:
             self._stop_playback()
             self.state = MenuState.FILE_BROWSER
             self.needs_redraw = True
+    
+    def _on_backlight(self):
+        """Handle backlight toggle (SELECT button)."""
+        print("SELECT pressed - Toggling backlight")
+        self.backlight.toggle()
     
     def _start_playback(self, file_path):
         """Start playback of a file."""
@@ -213,6 +221,7 @@ class SleepcastApp:
         self._stop_playback()
         self.display.clear()
         self.display.close()
+        self.backlight.close()
         self.input_handler.close()
         print("Done!")
 
