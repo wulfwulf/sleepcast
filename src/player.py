@@ -18,12 +18,7 @@ class AudioPlayer:
         self.player = mpv.MPV()
         self.current_file = None
         self.is_paused = True
-        self._playback_finished = False  # Flag set by end-file event
-        
-        # Register event callback for end of file
-        @self.player.event_callback('end-file')
-        def on_end_file(event):
-            self._playback_finished = True
+        self.last_duration = 0.0  # Track previous duration to detect finish
         
         # Volume in range 0-100
         self.player.volume = 50
@@ -56,13 +51,14 @@ class AudioPlayer:
         self.player.pause = True
         self.current_file = file_path
         self.is_paused = True
-        self._playback_finished = False  # Reset flag for new file
+        self.last_duration = 0.0  # Reset on new file load
         
         # Wait for duration to load
         import time
         for _ in range(50):  # Try for up to 5 seconds
             try:
                 if self.player.duration and self.player.duration > 0:
+                    self.last_duration = self.player.duration
                     break
             except:
                 pass
@@ -146,14 +142,35 @@ class AudioPlayer:
     
     def is_playback_finished(self):
         """Check if playback has finished."""
-        return self._playback_finished
+        if self.player and self.current_file:
+            try:
+                current_pos = self.get_current_position()
+                duration = self.get_duration()
+                
+                # If duration just dropped to 0 from non-zero, file finished
+                if self.last_duration > 0 and duration == 0:
+                    self.last_duration = duration
+                    return True
+                
+                # Also check if we're at the end with valid duration
+                if duration > 0 and current_pos >= duration - 0.5:
+                    self.last_duration = duration
+                    return True
+                
+                # Update last_duration for next check
+                if duration > 0:
+                    self.last_duration = duration
+                    
+            except:
+                pass
+        return False
     
     
     def stop(self):
         """Stop playback and unload file."""
         if self.player:
             self.player.terminate()
-        self._playback_finished = False
+        self.last_duration = 0.0
     
     def close(self):
         """Close the player and clean up resources."""
