@@ -6,6 +6,8 @@ from PIL import Image, ImageDraw, ImageFont
 from pathlib import Path
 import time
 
+from scroll_text import ScrollState, draw_clipped_text
+
 
 class FileBrowserUI:
     """Renders file browser UI to PIL images."""
@@ -26,61 +28,75 @@ class FileBrowserUI:
         # Load JetBrains Mono font
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
         self.font = ImageFont.truetype(str(font_path), size=20)
-    
+        self.scroll_state = ScrollState()
+
+    def needs_scroll_redraw(self, file_browser):
+        """Whether the currently selected item's text overflows and needs animated scrolling."""
+        item = file_browser.get_selected_item()
+        if not item:
+            return False
+        text = self._item_text(item)
+        available_width = self.WIDTH - 2 * self.PADDING
+        return self.font.getlength(text) > available_width
+
+    def _item_text(self, item):
+        prefix = "[D] " if item.is_folder else "[F] "
+        return prefix + item.name
+
     def render(self, file_browser):
         """
         Render current browser state to an image.
-        
+
         Args:
             file_browser: FileBrowser instance
-            
+
         Returns:
             PIL Image
         """
         image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
         draw = ImageDraw.Draw(image)
-        
-        # Header with breadcrumb
+
+        # Header with breadcrumb, right-aligned so the end of the path stays visible
         breadcrumb = file_browser.get_breadcrumb()
-        draw.text((self.PADDING, self.PADDING), f"{breadcrumb}", fill=self.COLOR_TEXT, font=self.font)
-        
+        breadcrumb_width = self.font.getlength(breadcrumb)
+        breadcrumb_x = self.WIDTH - self.PADDING - breadcrumb_width
+        draw.text((breadcrumb_x, self.PADDING), breadcrumb, fill=self.COLOR_TEXT, font=self.font)
+
         # Divider line
         y = self.PADDING + self.LINE_HEIGHT + 2
         draw.line([(self.PADDING, y), (self.WIDTH - self.PADDING, y)], fill=self.COLOR_DIVIDER)
-        
+
         # Items list
         y = y + 5
         items = file_browser.get_current_items()
         selected_idx = file_browser.selected_index
-        
+        available_width = self.WIDTH - 2 * self.PADDING
+
         if not items:
             draw.text((self.PADDING, y), "(empty folder)", fill=self.COLOR_TEXT, font=self.font)
         else:
             # Calculate how many items we can show
             available_height = self.HEIGHT - y - self.PADDING
             max_visible = available_height // self.LINE_HEIGHT
-            
+
             # Adjust scroll to keep selected item in view
             scroll_start = max(0, selected_idx - max_visible + 1)
-            
+
             for i, item in enumerate(items[scroll_start:scroll_start + max_visible]):
                 actual_idx = scroll_start + i
-                
+                text = self._item_text(item)
+
                 if actual_idx == selected_idx:
-                    # Highlight selected item
-                    draw.rectangle(
-                        [(self.PADDING - 2, y - 1), (self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)],
-                        fill=self.COLOR_HIGHLIGHT_BG
-                    )
-                    text_color = self.COLOR_HIGHLIGHT_TEXT
+                    # Highlight selected item, scrolling its text if it overflows
+                    box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
+                    max_offset = max(0, self.font.getlength(text) - available_width)
+                    offset = self.scroll_state.get_offset(str(item.path), max_offset)
+                    draw_clipped_text(image, box, text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, offset)
                 else:
-                    text_color = self.COLOR_TEXT
-                
-                # Draw item
-                prefix = "[D] " if item.is_folder else "[F] "
-                draw.text((self.PADDING, y), prefix + item.name, fill=text_color, font=self.font)
+                    draw.text((self.PADDING, y), text, fill=self.COLOR_TEXT, font=self.font)
+
                 y += self.LINE_HEIGHT
-        
+
         return image
 
 
@@ -103,6 +119,15 @@ class SimpleMenuUI:
         # Load JetBrains Mono font
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
         self.font = ImageFont.truetype(str(font_path), size=20)
+        self.scroll_state = ScrollState()
+
+    def needs_scroll_redraw(self, menu):
+        """Whether the currently selected option's text overflows and needs animated scrolling."""
+        option = menu.get_selected()
+        if not option:
+            return False
+        available_width = self.WIDTH - 2 * self.PADDING
+        return self.font.getlength(option.label) > available_width
 
     def render(self, title, menu):
         """
@@ -129,22 +154,21 @@ class SimpleMenuUI:
         y = y + 5
         options = menu.get_options()
         selected_idx = menu.selected_index
+        available_width = self.WIDTH - 2 * self.PADDING
 
         if not options:
             draw.text((self.PADDING, y), "(no options)", fill=self.COLOR_TEXT, font=self.font)
         else:
             for i, option in enumerate(options):
                 if i == selected_idx:
-                    # Highlight selected option
-                    draw.rectangle(
-                        [(self.PADDING - 2, y - 1), (self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)],
-                        fill=self.COLOR_HIGHLIGHT_BG
-                    )
-                    text_color = self.COLOR_HIGHLIGHT_TEXT
+                    # Highlight selected option, scrolling its text if it overflows
+                    box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
+                    max_offset = max(0, self.font.getlength(option.label) - available_width)
+                    offset = self.scroll_state.get_offset(option.value, max_offset)
+                    draw_clipped_text(image, box, option.label, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, offset)
                 else:
-                    text_color = self.COLOR_TEXT
+                    draw.text((self.PADDING, y), option.label, fill=self.COLOR_TEXT, font=self.font)
 
-                draw.text((self.PADDING, y), option.label, fill=text_color, font=self.font)
                 y += self.LINE_HEIGHT
 
         return image

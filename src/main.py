@@ -24,7 +24,9 @@ class MenuState(Enum):
 
 class SleepcastApp:
     """Main application handling file browser and playback menus."""
-    
+
+    SCROLL_REDRAW_INTERVAL = 0.05  # seconds between redraws while scrolling long text
+
     def __init__(self, music_directory=None):
         """
         Initialize the application.
@@ -61,6 +63,7 @@ class SleepcastApp:
         self.needs_redraw = True
         self.volume_adjustment_time = None
         self.last_playback_update = 0
+        self.last_scroll_check = 0
         
         # Setup input callbacks
         self._setup_input_handlers()
@@ -183,6 +186,16 @@ class SleepcastApp:
             self.state = MenuState.FILE_BROWSER
             self.needs_redraw = True
     
+    def _current_selection_needs_scroll(self):
+        """Whether the active menu's selected item currently needs animated scrolling."""
+        if self.state == MenuState.MAIN_MENU:
+            return self.menu_ui.needs_scroll_redraw(self.main_menu)
+        elif self.state == MenuState.BLUETOOTH:
+            return self.menu_ui.needs_scroll_redraw(self.bluetooth_menu)
+        elif self.state == MenuState.FILE_BROWSER:
+            return self.browser_ui.needs_scroll_redraw(self.browser)
+        return False
+
     def _start_playback(self, file_path):
         """Start playback of a file."""
         try:
@@ -252,7 +265,14 @@ class SleepcastApp:
                             self.needs_redraw = True
                         
                         self.last_playback_update = current_time
-                
+
+                # Keep redrawing at a steady rate while the selected item's text is scrolling
+                elif self._current_selection_needs_scroll():
+                    current_time = time.time()
+                    if current_time - self.last_scroll_check >= self.SCROLL_REDRAW_INTERVAL:
+                        self.needs_redraw = True
+                        self.last_scroll_check = current_time
+
                 time.sleep(0.01)  # Small sleep to prevent CPU spinning
         
         except KeyboardInterrupt:
