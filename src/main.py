@@ -8,14 +8,17 @@ from enum import Enum
 
 from display import Display
 from file_browser import FileBrowser
-from menu_renderer import FileBrowserUI, PlaybackUI
+from menu_renderer import FileBrowserUI, PlaybackUI, SimpleMenuUI
 from input_handler import GamePi13InputHandler, ButtonAction
 from player import AudioPlayer
+from simple_menu import SimpleMenu, MenuOption
 
 
 class MenuState(Enum):
     """Application menu states."""
+    MAIN_MENU = "main_menu"
     FILE_BROWSER = "file_browser"
+    BLUETOOTH = "bluetooth"
     PLAYBACK = "playback"
 
 
@@ -36,13 +39,24 @@ class SleepcastApp:
         # Initialize browser and player
         self.browser = FileBrowser(root_path=music_directory)
         self.player = AudioPlayer()
-        
+
+        # Initialize menus
+        self.main_menu = SimpleMenu(options=[
+            MenuOption(label="Files", value="files"),
+            MenuOption(label="Bluetooth", value="bluetooth"),
+        ])
+        self.bluetooth_menu = SimpleMenu(options=[
+            MenuOption(label="Pair New Device", value="pair"),
+            MenuOption(label="Connect to Known Device", value="connect"),
+        ])
+
         # Initialize UI renderers
+        self.menu_ui = SimpleMenuUI()
         self.browser_ui = FileBrowserUI()
         self.playback_ui = PlaybackUI()
-        
+
         # State management
-        self.state = MenuState.FILE_BROWSER
+        self.state = MenuState.MAIN_MENU
         self.running = True
         self.needs_redraw = True
         self.volume_adjustment_time = None
@@ -62,7 +76,15 @@ class SleepcastApp:
     
     def _on_up(self):
         """Handle up button press."""
-        if self.state == MenuState.FILE_BROWSER:
+        if self.state == MenuState.MAIN_MENU:
+            print("UP pressed")
+            self.main_menu.move_up()
+            self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH:
+            print("UP pressed")
+            self.bluetooth_menu.move_up()
+            self.needs_redraw = True
+        elif self.state == MenuState.FILE_BROWSER:
             print("UP pressed")
             self.browser.move_up()
             self.needs_redraw = True
@@ -75,7 +97,15 @@ class SleepcastApp:
     
     def _on_down(self):
         """Handle down button press."""
-        if self.state == MenuState.FILE_BROWSER:
+        if self.state == MenuState.MAIN_MENU:
+            print("DOWN pressed")
+            self.main_menu.move_down()
+            self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH:
+            print("DOWN pressed")
+            self.bluetooth_menu.move_down()
+            self.needs_redraw = True
+        elif self.state == MenuState.FILE_BROWSER:
             print("DOWN pressed")
             self.browser.move_down()
             self.needs_redraw = True
@@ -102,7 +132,20 @@ class SleepcastApp:
     
     def _on_confirm(self):
         """Handle confirm/select button press."""
-        if self.state == MenuState.FILE_BROWSER:
+        if self.state == MenuState.MAIN_MENU:
+            option = self.main_menu.get_selected()
+            if option:
+                print(f"Selected: {option.label}")
+                if option.value == "files":
+                    self.state = MenuState.FILE_BROWSER
+                elif option.value == "bluetooth":
+                    self.state = MenuState.BLUETOOTH
+            self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH:
+            option = self.bluetooth_menu.get_selected()
+            if option:
+                print(f"Selected: {option.label} (not implemented yet)")
+        elif self.state == MenuState.FILE_BROWSER:
             item = self.browser.select()
             if item:
                 print(f"Selected: {item.name}")
@@ -119,13 +162,20 @@ class SleepcastApp:
     
     def _on_cancel(self):
         """Handle cancel/back button press."""
-        if self.state == MenuState.FILE_BROWSER:
+        if self.state == MenuState.MAIN_MENU:
+            print("CANCEL pressed - Exiting")
+            self.running = False
+        elif self.state == MenuState.BLUETOOTH:
+            print("CANCEL pressed - Returning to main menu")
+            self.state = MenuState.MAIN_MENU
+            self.needs_redraw = True
+        elif self.state == MenuState.FILE_BROWSER:
             print("CANCEL pressed")
             if self.browser.back():
                 print("Going back...")
             else:
-                print("At root directory, exiting...")
-                self.running = False
+                print("At root directory, returning to main menu...")
+                self.state = MenuState.MAIN_MENU
             self.needs_redraw = True
         elif self.state == MenuState.PLAYBACK:
             print("CANCEL pressed - Exiting playback")
@@ -154,7 +204,11 @@ class SleepcastApp:
     def update(self):
         """Update display if needed."""
         if self.needs_redraw:
-            if self.state == MenuState.FILE_BROWSER:
+            if self.state == MenuState.MAIN_MENU:
+                image = self.menu_ui.render("Sleepcast", self.main_menu)
+            elif self.state == MenuState.BLUETOOTH:
+                image = self.menu_ui.render("Bluetooth", self.bluetooth_menu)
+            elif self.state == MenuState.FILE_BROWSER:
                 image = self.browser_ui.render(self.browser)
             elif self.state == MenuState.PLAYBACK:
                 # Check if volume popup should still be shown

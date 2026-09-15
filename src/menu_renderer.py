@@ -84,6 +84,72 @@ class FileBrowserUI:
         return image
 
 
+class SimpleMenuUI:
+    """Renders a simple list-based menu (e.g. main menu, Bluetooth menu) to PIL images."""
+
+    WIDTH = 240
+    HEIGHT = 240
+    LINE_HEIGHT = 36
+    PADDING = 10
+
+    # Color palette
+    COLOR_BG = "#2D132B"
+    COLOR_TEXT = "#7F1437"
+    COLOR_HIGHLIGHT_BG = "#7F1437"
+    COLOR_HIGHLIGHT_TEXT = "#2D132B"
+    COLOR_DIVIDER = "#7F1437"
+
+    def __init__(self):
+        # Load JetBrains Mono font
+        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
+        self.font = ImageFont.truetype(str(font_path), size=20)
+
+    def render(self, title, menu):
+        """
+        Render a menu's current state to an image.
+
+        Args:
+            title: Header text to display
+            menu: SimpleMenu instance
+
+        Returns:
+            PIL Image
+        """
+        image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
+        draw = ImageDraw.Draw(image)
+
+        # Header
+        draw.text((self.PADDING, self.PADDING), title, fill=self.COLOR_TEXT, font=self.font)
+
+        # Divider line
+        y = self.PADDING + self.LINE_HEIGHT + 2
+        draw.line([(self.PADDING, y), (self.WIDTH - self.PADDING, y)], fill=self.COLOR_DIVIDER)
+
+        # Options list
+        y = y + 5
+        options = menu.get_options()
+        selected_idx = menu.selected_index
+
+        if not options:
+            draw.text((self.PADDING, y), "(no options)", fill=self.COLOR_TEXT, font=self.font)
+        else:
+            for i, option in enumerate(options):
+                if i == selected_idx:
+                    # Highlight selected option
+                    draw.rectangle(
+                        [(self.PADDING - 2, y - 1), (self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)],
+                        fill=self.COLOR_HIGHLIGHT_BG
+                    )
+                    text_color = self.COLOR_HIGHLIGHT_TEXT
+                else:
+                    text_color = self.COLOR_TEXT
+
+                draw.text((self.PADDING, y), option.label, fill=text_color, font=self.font)
+                y += self.LINE_HEIGHT
+
+        return image
+
+
 class PlaybackUI:
     """Renders playback menu UI to PIL images."""
     
