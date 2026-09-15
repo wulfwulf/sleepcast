@@ -21,7 +21,6 @@ class ButtonAction(Enum):
     RIGHT = "right"
     CONFIRM = "confirm"  # Enter a folder or select a file
     CANCEL = "cancel"    # Go back
-    BACKLIGHT = "backlight"  # Toggle backlight
 
 
 @dataclass
@@ -82,11 +81,7 @@ class GamePi13InputHandler:
             # Cancel (B button)
             self.buttons["CANCEL"] = GPIOButton(self.GPIO_PINS["B"])
             self.buttons["CANCEL"].when_pressed = lambda: self._button_pressed(ButtonAction.CANCEL)
-            
-            # Backlight toggle (SELECT button)
-            self.buttons["BACKLIGHT"] = GPIOButton(self.GPIO_PINS["SELECT"])
-            self.buttons["BACKLIGHT"].when_pressed = lambda: self._button_pressed(ButtonAction.BACKLIGHT)
-            
+
         except Exception as e:
             print(f"Warning: Could not initialize GPIO buttons: {e}")
             print("Running in simulated mode")
