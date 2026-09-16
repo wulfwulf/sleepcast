@@ -216,27 +216,33 @@ class SleepcastApp:
     
     def update(self):
         """Update display if needed."""
-        if self.needs_redraw:
-            if self.state == MenuState.MAIN_MENU:
-                image = self.menu_ui.render("Sleepcast", self.main_menu)
-            elif self.state == MenuState.BLUETOOTH:
-                image = self.menu_ui.render("Bluetooth", self.bluetooth_menu)
-            elif self.state == MenuState.FILE_BROWSER:
-                image = self.browser_ui.render(self.browser)
-            elif self.state == MenuState.PLAYBACK:
-                # Check if volume popup should still be shown
-                show_volume = False
-                if self.volume_adjustment_time is not None:
-                    elapsed = time.time() - self.volume_adjustment_time
-                    if elapsed < self.playback_ui.VOLUME_POPUP_DURATION:
-                        show_volume = True
-                    else:
-                        self.volume_adjustment_time = None
-                
-                image = self.playback_ui.render(self.player, show_volume=show_volume)
-            
-            self.display.show(image)
-            self.needs_redraw = False
+        if not self.needs_redraw:
+            return
+
+        # Clear the flag before rendering (not after), so a button press that
+        # arrives while this render is in flight sets a fresh request instead
+        # of having it silently wiped out once this render completes.
+        self.needs_redraw = False
+
+        if self.state == MenuState.MAIN_MENU:
+            image = self.menu_ui.render("Sleepcast", self.main_menu)
+        elif self.state == MenuState.BLUETOOTH:
+            image = self.menu_ui.render("Bluetooth", self.bluetooth_menu)
+        elif self.state == MenuState.FILE_BROWSER:
+            image = self.browser_ui.render(self.browser)
+        elif self.state == MenuState.PLAYBACK:
+            # Check if volume popup should still be shown
+            show_volume = False
+            if self.volume_adjustment_time is not None:
+                elapsed = time.time() - self.volume_adjustment_time
+                if elapsed < self.playback_ui.VOLUME_POPUP_DURATION:
+                    show_volume = True
+                else:
+                    self.volume_adjustment_time = None
+
+            image = self.playback_ui.render(self.player, show_volume=show_volume)
+
+        self.display.show(image)
     
     def run(self):
         """Main application loop."""
@@ -266,12 +272,15 @@ class SleepcastApp:
                         
                         self.last_playback_update = current_time
 
-                # Keep redrawing at a steady rate while the selected item's text is scrolling
-                elif self._current_selection_needs_scroll():
+                # Keep redrawing at a steady rate while the selected item's text is scrolling.
+                # Throttle the (font-measuring) scroll check itself too, not just the redraw,
+                # so it isn't run on every 10ms loop tick.
+                else:
                     current_time = time.time()
                     if current_time - self.last_scroll_check >= self.SCROLL_REDRAW_INTERVAL:
-                        self.needs_redraw = True
                         self.last_scroll_check = current_time
+                        if self._current_selection_needs_scroll():
+                            self.needs_redraw = True
 
                 time.sleep(0.01)  # Small sleep to prevent CPU spinning
         

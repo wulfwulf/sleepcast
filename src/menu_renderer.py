@@ -56,10 +56,15 @@ class FileBrowserUI:
         image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
         draw = ImageDraw.Draw(image)
 
-        # Header with breadcrumb, right-aligned so the end of the path stays visible
+        # Header with breadcrumb: left-aligned normally, but if it's too long to
+        # fit, anchored so the end of the path stays visible (start clips off-screen)
         breadcrumb = file_browser.get_breadcrumb()
         breadcrumb_width = self.font.getlength(breadcrumb)
-        breadcrumb_x = self.WIDTH - self.PADDING - breadcrumb_width
+        available_width = self.WIDTH - 2 * self.PADDING
+        if breadcrumb_width <= available_width:
+            breadcrumb_x = self.PADDING
+        else:
+            breadcrumb_x = self.WIDTH - self.PADDING - breadcrumb_width
         draw.text((breadcrumb_x, self.PADDING), breadcrumb, fill=self.COLOR_TEXT, font=self.font)
 
         # Divider line
