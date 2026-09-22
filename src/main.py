@@ -280,11 +280,12 @@ class SleepcastApp:
         list) status, per the Sleep-cast.md Bluetooth spec.
 
         Real checkmark/cross glyphs (U+2713/U+2717) aren't in the bundled
-        JetBrainsMono font - it falls back to .notdef (an empty box) for
-        both, confirmed via the font's cmap table. "+"/"×" are actually
-        present and read the same way (positive/negative).
+        JetBrainsMono font - it falls back to .notdef (a hollow box) for
+        both, confirmed via the font's cmap table. Filled vs. hollow square
+        (U+25A0/U+25A1) are actually present, with real ink verified by
+        rendering both to a bitmap and checking pixel coverage.
         """
-        icon = "+" if is_positive else "×"
+        icon = "■" if is_positive else "□"
         return f"{icon} {device.name}"
 
     def _enter_bluetooth_pair(self):
