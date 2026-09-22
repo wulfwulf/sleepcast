@@ -10,6 +10,7 @@ class MenuOption:
     """A single selectable entry in a SimpleMenu."""
     label: str
     value: str
+    is_folder: bool = True  # navigates to another menu (folder-colored) vs. a leaf entry like a device (file-colored)
 
 
 class SimpleMenu:

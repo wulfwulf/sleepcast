@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pathlib import Path
 import time
 
-from scroll_text import ScrollState, draw_clipped_text
+from scroll_text import ScrollState, draw_clipped_text, text_width, truncate_to_width, visible_window
 
 
 class FileBrowserUI:
@@ -20,14 +20,16 @@ class FileBrowserUI:
     # Color palette
     COLOR_BG = "#2D132B"
     COLOR_TEXT = "#7F1437"
+    COLOR_FILE = "#C72B40"
     COLOR_HIGHLIGHT_BG = "#7F1437"
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
-    
+
     def __init__(self):
         # Load JetBrains Mono font
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
         self.font = ImageFont.truetype(str(font_path), size=20)
+        self.char_width = self.font.getlength("0")  # monospace font, see scroll_text.py
         self.scroll_state = ScrollState()
 
     def needs_scroll_redraw(self, file_browser):
@@ -37,11 +39,10 @@ class FileBrowserUI:
             return False
         text = self._item_text(item)
         available_width = self.WIDTH - 2 * self.PADDING
-        return self.font.getlength(text) > available_width
+        return text_width(text, self.char_width) > available_width
 
     def _item_text(self, item):
-        prefix = "[D] " if item.is_folder else "[F] "
-        return prefix + item.name
+        return item.name
 
     def render(self, file_browser):
         """
@@ -90,15 +91,18 @@ class FileBrowserUI:
             for i, item in enumerate(items[scroll_start:scroll_start + max_visible]):
                 actual_idx = scroll_start + i
                 text = self._item_text(item)
+                color = self.COLOR_TEXT if item.is_folder else self.COLOR_FILE
 
                 if actual_idx == selected_idx:
                     # Highlight selected item, scrolling its text if it overflows
                     box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
-                    max_offset = max(0, self.font.getlength(text) - available_width)
+                    max_offset = max(0, text_width(text, self.char_width) - available_width)
                     offset = self.scroll_state.get_offset(str(item.path), max_offset)
-                    draw_clipped_text(image, box, text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, offset)
+                    visible_text, draw_x = visible_window(text, self.char_width, offset, available_width)
+                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
                 else:
-                    draw.text((self.PADDING, y), text, fill=self.COLOR_TEXT, font=self.font)
+                    display_text = truncate_to_width(text, self.char_width, available_width)
+                    draw.text((self.PADDING, y), display_text, fill=color, font=self.font)
 
                 y += self.LINE_HEIGHT
 
@@ -116,6 +120,7 @@ class SimpleMenuUI:
     # Color palette
     COLOR_BG = "#2D132B"
     COLOR_TEXT = "#7F1437"
+    COLOR_FILE = "#C72B40"
     COLOR_HIGHLIGHT_BG = "#7F1437"
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
@@ -128,6 +133,7 @@ class SimpleMenuUI:
         # Load JetBrains Mono font
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
         self.font = ImageFont.truetype(str(font_path), size=20)
+        self.char_width = self.font.getlength("0")  # monospace font, see scroll_text.py
         self.scroll_state = ScrollState()
 
     def needs_scroll_redraw(self, menu):
@@ -136,7 +142,7 @@ class SimpleMenuUI:
         if not option:
             return False
         available_width = self.WIDTH - 2 * self.PADDING
-        return self.font.getlength(option.label) > available_width
+        return text_width(option.label, self.char_width) > available_width
 
     def render(self, title, menu, spinning=False, empty_text="(no options)"):
         """
@@ -179,14 +185,18 @@ class SimpleMenuUI:
             draw.text((self.PADDING, y), empty_text, fill=self.COLOR_TEXT, font=self.font)
         else:
             for i, option in enumerate(options):
+                color = self.COLOR_TEXT if option.is_folder else self.COLOR_FILE
+
                 if i == selected_idx:
                     # Highlight selected option, scrolling its text if it overflows
                     box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
-                    max_offset = max(0, self.font.getlength(option.label) - available_width)
+                    max_offset = max(0, text_width(option.label, self.char_width) - available_width)
                     offset = self.scroll_state.get_offset(option.value, max_offset)
-                    draw_clipped_text(image, box, option.label, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, offset)
+                    visible_text, draw_x = visible_window(option.label, self.char_width, offset, available_width)
+                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
                 else:
-                    draw.text((self.PADDING, y), option.label, fill=self.COLOR_TEXT, font=self.font)
+                    display_text = truncate_to_width(option.label, self.char_width, available_width)
+                    draw.text((self.PADDING, y), display_text, fill=color, font=self.font)
 
                 y += self.LINE_HEIGHT
 
@@ -443,7 +453,7 @@ class StatusPopupUI:
             box = (popup_x + inner_padding, text_y, popup_x + self.POPUP_WIDTH - inner_padding, text_y + 24)
             max_offset = text_width - available_width
             offset = self.scroll_state.get_offset(text, max_offset)
-            draw_clipped_text(base_image, box, text, self.font, self.COLOR_TEXT, self.COLOR_BG, offset)
+            draw_clipped_text(base_image, box, text, self.font, self.COLOR_TEXT, self.COLOR_BG, 2 - offset)
 
         return base_image
 

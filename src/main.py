@@ -311,7 +311,7 @@ class SleepcastApp:
         devices = self.bluetooth_manager.get_known_devices()
         self.bluetooth_known_devices = {d.mac: d for d in devices}
         self.bluetooth_known_menu.set_options([
-            MenuOption(label=self._device_label(d, d.connected), value=d.mac) for d in devices
+            MenuOption(label=self._device_label(d, d.connected), value=d.mac, is_folder=False) for d in devices
         ])
 
     def _start_bt_operation(self, mode, mac, name):
@@ -384,7 +384,7 @@ class SleepcastApp:
             devices = self.bluetooth_manager.get_discovered_devices()
             self.bluetooth_pair_devices = {d.mac: d for d in devices}
             self.bluetooth_pair_menu.set_options([
-                MenuOption(label=self._device_label(d, d.paired), value=d.mac) for d in devices
+                MenuOption(label=self._device_label(d, d.paired), value=d.mac, is_folder=False) for d in devices
             ])
             self.needs_redraw = True
 
