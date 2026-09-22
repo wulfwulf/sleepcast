@@ -33,7 +33,7 @@ from pathlib import Path
 
 from dbus_fast import BusType, Variant
 from dbus_fast.aio import MessageBus
-from dbus_fast.errors import DBusError
+from dbus_fast.errors import DBusError, InterfaceNotFoundError
 from dbus_fast.service import ServiceInterface, method
 
 BLUEZ_SERVICE = "org.bluez"
@@ -58,6 +58,7 @@ _ERROR_MESSAGES = {
     "page_timeout": "Not in range",
     "auth_stall": "Connection failed",
     "profile_unavailable": "Bluetooth unavailable",
+    "not_found": "Not paired",
     "unknown": "Connection failed",
 }
 
@@ -514,6 +515,16 @@ class BluetoothManager:
                 await self._connect_async(mac, timeout, result, _retried=True)
                 return
             result.set_result(OperationResult(False, _ERROR_MESSAGES[kind], kind))
+        except InterfaceNotFoundError:
+            # The Device1 object for this mac doesn't exist on the bus at
+            # all - most likely a stale persisted "last connected" mac
+            # pointing at a device that was removed/unpaired outside the
+            # app's own unpair flow (which clears it). Retrying won't help
+            # since the object genuinely isn't there; clear the stale state
+            # so this doesn't get retried on every future startup too.
+            print(f"[bluetooth] connect failed: {mac} has no Device1 object (not paired/unknown to BlueZ)")
+            self._clear_last_connected_if_matches(mac)
+            result.set_result(OperationResult(False, "Not paired", "not_found"))
         except Exception as e:
             print(f"[bluetooth] connect failed: {e!r}")
             result.set_result(OperationResult(False, "Connection failed", "unknown"))
