@@ -2,6 +2,9 @@
 Sleep-cast.md
 state/
 
+# Music library (synced directly to the Pi via scripts/sync_library.sh, not git)
+library/
+
 # Audio
 #*.mp3
 #*.wav
