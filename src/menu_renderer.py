@@ -20,7 +20,7 @@ class FileBrowserUI:
     # Color palette
     COLOR_BG = "#2D132B"
     COLOR_TEXT = "#7F1437"
-    COLOR_FILE = "#C72B40"
+    COLOR_HIGHLIGHT_BG = "#7F1437"
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
 
@@ -41,7 +41,10 @@ class FileBrowserUI:
         return text_width(text, self.char_width) > available_width
 
     def _item_text(self, item):
-        return item.name
+        # Leading triangle marks folders (the Finder/VS Code disclosure-arrow
+        # convention) - it has to be at the front, not a trailing marker,
+        # since a long file name scrolls for a while before its end is visible.
+        return f"▸ {item.name}" if item.is_folder else item.name
 
     def render(self, file_browser):
         """
@@ -90,7 +93,6 @@ class FileBrowserUI:
             for i, item in enumerate(items[scroll_start:scroll_start + max_visible]):
                 actual_idx = scroll_start + i
                 text = self._item_text(item)
-                color = self.COLOR_TEXT if item.is_folder else self.COLOR_FILE
 
                 if actual_idx == selected_idx:
                     # Highlight selected item, scrolling its text if it overflows
@@ -98,10 +100,10 @@ class FileBrowserUI:
                     max_offset = max(0, text_width(text, self.char_width) - available_width)
                     offset = self.scroll_state.get_offset(str(item.path), max_offset)
                     visible_text, draw_x = visible_window(text, self.char_width, offset, available_width)
-                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, color, draw_x)
+                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
                 else:
                     display_text = truncate_to_width(text, self.char_width, available_width)
-                    draw.text((self.PADDING, y), display_text, fill=color, font=self.font)
+                    draw.text((self.PADDING, y), display_text, fill=self.COLOR_TEXT, font=self.font)
 
                 y += self.LINE_HEIGHT
 
@@ -119,7 +121,7 @@ class SimpleMenuUI:
     # Color palette
     COLOR_BG = "#2D132B"
     COLOR_TEXT = "#7F1437"
-    COLOR_FILE = "#C72B40"
+    COLOR_HIGHLIGHT_BG = "#7F1437"
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
 
@@ -140,7 +142,13 @@ class SimpleMenuUI:
         if not option:
             return False
         available_width = self.WIDTH - 2 * self.PADDING
-        return text_width(option.label, self.char_width) > available_width
+        return text_width(self._option_text(option), self.char_width) > available_width
+
+    def _option_text(self, option):
+        # See FileBrowserUI._item_text: same leading-triangle convention for
+        # options that navigate to another menu (e.g. Files, Bluetooth,
+        # Pair New Device) vs. leaf entries (e.g. a specific device).
+        return f"▸ {option.label}" if option.is_folder else option.label
 
     def render(self, title, menu, spinning=False, empty_text="(no options)"):
         """
@@ -183,18 +191,18 @@ class SimpleMenuUI:
             draw.text((self.PADDING, y), empty_text, fill=self.COLOR_TEXT, font=self.font)
         else:
             for i, option in enumerate(options):
-                color = self.COLOR_TEXT if option.is_folder else self.COLOR_FILE
+                text = self._option_text(option)
 
                 if i == selected_idx:
                     # Highlight selected option, scrolling its text if it overflows
                     box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
-                    max_offset = max(0, text_width(option.label, self.char_width) - available_width)
+                    max_offset = max(0, text_width(text, self.char_width) - available_width)
                     offset = self.scroll_state.get_offset(option.value, max_offset)
-                    visible_text, draw_x = visible_window(option.label, self.char_width, offset, available_width)
-                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, color, draw_x)
+                    visible_text, draw_x = visible_window(text, self.char_width, offset, available_width)
+                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
                 else:
-                    display_text = truncate_to_width(option.label, self.char_width, available_width)
-                    draw.text((self.PADDING, y), display_text, fill=color, font=self.font)
+                    display_text = truncate_to_width(text, self.char_width, available_width)
+                    draw.text((self.PADDING, y), display_text, fill=self.COLOR_TEXT, font=self.font)
 
                 y += self.LINE_HEIGHT
 
