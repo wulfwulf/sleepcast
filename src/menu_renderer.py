@@ -41,10 +41,10 @@ class FileBrowserUI:
         return text_width(text, self.char_width) > available_width
 
     def _item_text(self, item):
-        # Leading triangle marks folders (the Finder/VS Code disclosure-arrow
+        # Leading chevron marks folders (the Finder/VS Code disclosure-arrow
         # convention) - it has to be at the front, not a trailing marker,
         # since a long file name scrolls for a while before its end is visible.
-        return f"▸ {item.name}" if item.is_folder else item.name
+        return f"› {item.name}" if item.is_folder else item.name
 
     def render(self, file_browser):
         """
@@ -145,10 +145,10 @@ class SimpleMenuUI:
         return text_width(self._option_text(option), self.char_width) > available_width
 
     def _option_text(self, option):
-        # See FileBrowserUI._item_text: same leading-triangle convention for
+        # See FileBrowserUI._item_text: same leading-chevron convention for
         # options that navigate to another menu (e.g. Files, Bluetooth,
         # Pair New Device) vs. leaf entries (e.g. a specific device).
-        return f"▸ {option.label}" if option.is_folder else option.label
+        return f"› {option.label}" if option.is_folder else option.label
 
     def render(self, title, menu, spinning=False, empty_text="(no options)"):
         """
