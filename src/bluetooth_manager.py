@@ -47,6 +47,13 @@ A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
 CONNECT_TIMEOUT = 10.0  # seconds - matches the Sleep-cast.md Bluetooth spec
 SHORT_OP_TIMEOUT = 5.0  # seconds - disconnect/unpair are local/fast, no need for the full connect budget
 
+# Backoff before the single automatic retry on pair/connect. Hardware testing
+# showed transient failures (BlueZ CTKD auth races during pairing, and a
+# stale-socket "br-connection-create-socket" right after a disconnect) that
+# succeed on a same-session retry a moment later with no other change.
+PAIR_RETRY_DELAY = 1.5   # seconds
+CONNECT_RETRY_DELAY = 1.5  # seconds
+
 _ERROR_MESSAGES = {
     "page_timeout": "Not in range",
     "auth_stall": "Connection failed",
@@ -374,7 +381,7 @@ class BluetoothManager:
         asyncio.run_coroutine_threadsafe(self._pair_async(mac, result), self._loop)
         return result
 
-    async def _pair_async(self, mac, result):
+    async def _pair_async(self, mac, result, _retried=False):
         # An active inquiry scan competing for the radio while we try to
         # page the device for pairing is a well-known BlueZ failure mode -
         # it's why the manual bluetoothctl flow always does `scan off`
@@ -385,6 +392,8 @@ class BluetoothManager:
         if was_discovering:
             print(f"[bluetooth] pausing discovery to pair {mac}")
             await self._stop_discovery_async()
+
+        outcome = None  # OperationResult once decided; staying None means "retry"
         try:
             path = _mac_to_path(mac)
             device = await self._proxy(path, "org.bluez.Device1")
@@ -397,45 +406,57 @@ class BluetoothManager:
             except DBusError:
                 pass
 
-            if not already_paired:
-                print(f"[bluetooth] Device1.Pair() {mac}")
-                try:
-                    await asyncio.wait_for(device.call_pair(), timeout=CONNECT_TIMEOUT)
-                except asyncio.TimeoutError:
-                    # Abandoning our local await isn't enough - BlueZ's own
-                    # pairing procedure is still running unless explicitly
-                    # told to stop, and a dangling one rejects every
-                    # subsequent Pair() with an instant "InProgress" error
-                    # until it eventually clears itself out. This is the
-                    # same InProgress cascade seen during earlier debugging
-                    # of this feature (see project memory).
-                    print(f"[bluetooth] Pair() timed out on {mac}, cancelling")
-                    try:
-                        await device.call_cancel_pairing()
-                    except DBusError as cancel_err:
-                        print(f"[bluetooth] CancelPairing() failed: {cancel_err.type}: {cancel_err.text}")
-                    raise
-            else:
+            if already_paired:
                 print(f"[bluetooth] {mac} already paired, skipping Pair()")
+            else:
+                print(f"[bluetooth] Device1.Pair() {mac}")
+                await asyncio.wait_for(device.call_pair(), timeout=CONNECT_TIMEOUT)
 
             # Must be re-applied every time, including right after pairing -
             # see the module docstring / integration doc 3.2.
             await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
             print(f"[bluetooth] paired and trusted {mac}")
-            result.set_result(OperationResult(True, "Paired"))
+            outcome = OperationResult(True, "Paired")
         except asyncio.TimeoutError:
-            result.set_result(OperationResult(False, "Not in range", "page_timeout"))
+            # Abandoning our local await isn't enough - BlueZ's own pairing
+            # procedure is still running unless explicitly told to stop, and
+            # a dangling one rejects every subsequent Pair() with an instant
+            # "InProgress" error until it eventually clears itself out. This
+            # is the same InProgress cascade seen during earlier debugging
+            # of this feature (see project memory).
+            print(f"[bluetooth] Pair() timed out on {mac}, cancelling")
+            try:
+                device = await self._proxy(_mac_to_path(mac), "org.bluez.Device1")
+                await device.call_cancel_pairing()
+            except DBusError as cancel_err:
+                print(f"[bluetooth] CancelPairing() failed: {cancel_err.type}: {cancel_err.text}")
+            if _retried:
+                outcome = OperationResult(False, "Not in range", "page_timeout")
         except DBusError as e:
             kind = _classify_error(e)
             print(f"[bluetooth] pair failed on {mac}: {e.type}: {e.text} (classified as {kind})")
-            result.set_result(OperationResult(False, _ERROR_MESSAGES[kind], kind))
+            # Everything except a genuinely unreachable device or a broken
+            # environment gets one retry - hardware testing showed
+            # AuthenticationTimeout/AuthenticationCanceled during Pair() are
+            # a real, observed-in-practice BlueZ CTKD race for dual-mode
+            # AirPods (integration doc 3.2's bluez#2427 note): attempt 1
+            # fails or hangs, attempt 2 succeeds, with no other change.
+            if kind in ("page_timeout", "profile_unavailable") or _retried:
+                outcome = OperationResult(False, _ERROR_MESSAGES[kind], kind)
         except Exception as e:
             print(f"[bluetooth] pair failed: {e!r}")
-            result.set_result(OperationResult(False, "Failed", "unknown"))
+            outcome = OperationResult(False, "Failed", "unknown")
         finally:
             if was_discovering:
                 print(f"[bluetooth] resuming discovery after pairing {mac}")
                 await self._start_discovery_async()
+
+        if outcome is not None:
+            result.set_result(outcome)
+        else:
+            print(f"[bluetooth] retrying pair with {mac} after {PAIR_RETRY_DELAY}s")
+            await asyncio.sleep(PAIR_RETRY_DELAY)
+            await self._pair_async(mac, result, _retried=True)
 
     def request_connect(self, mac, timeout=CONNECT_TIMEOUT):
         """Connect the A2DP profile to `mac`. Returns a Future[OperationResult]."""
@@ -482,11 +503,14 @@ class BluetoothManager:
         except DBusError as e:
             kind = _classify_error(e)
             print(f"[bluetooth] connect failed on {mac}: {e.type}: {e.text} (classified as {kind})")
-            if kind == "auth_stall" and not _retried:
-                # Auth stalls are almost always a stale Trusted flag (3.2) -
-                # one retry after re-asserting it resolves the common case
-                # without escalating to a full remove/re-pair.
-                print(f"[bluetooth] retrying connect to {mac} after reasserting Trusted")
+            # Auth stalls (stale Trusted, 3.2) and other transient failures
+            # both get one retry after a short backoff - hardware testing
+            # showed "br-connection-create-socket" right after a disconnect,
+            # presumably the previous transport's socket not fully torn
+            # down yet, which a brief pause and retry resolved.
+            if kind not in ("page_timeout", "profile_unavailable") and not _retried:
+                print(f"[bluetooth] retrying connect to {mac} after {kind} ({CONNECT_RETRY_DELAY}s backoff)")
+                await asyncio.sleep(CONNECT_RETRY_DELAY)
                 await self._connect_async(mac, timeout, result, _retried=True)
                 return
             result.set_result(OperationResult(False, _ERROR_MESSAGES[kind], kind))
