@@ -12,7 +12,7 @@ class ScrollState:
     One instance is meant to be reused across renders of a single scrollable list.
     """
 
-    SCROLL_DELAY = 1.0     # seconds to wait before scrolling starts
+    SCROLL_DELAY = 2.0     # seconds to wait before scrolling starts
     SCROLL_SPEED = 40.0    # pixels per second
     END_PAUSE = 1.0        # seconds paused at the end of the text before looping back
 

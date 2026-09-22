@@ -382,7 +382,10 @@ class StatusPopupUI:
     SPINNER_FRAMES = ["|", "/", "-", "\\"]
     SPINNER_INTERVAL = 0.15  # seconds per frame
 
-    ICONS = {"success": "✓", "error": "✗"}  # checkmark / cross
+    # "+"/"×" stand in for a checkmark/cross - JetBrainsMono has no glyph for
+    # U+2713/U+2717 (confirmed via the font's cmap table; both fall back to
+    # the empty .notdef box), but does have these.
+    ICONS = {"success": "+", "error": "×"}
 
     def __init__(self):
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"

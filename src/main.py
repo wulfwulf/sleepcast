@@ -275,10 +275,16 @@ class SleepcastApp:
 
     @staticmethod
     def _device_label(device, is_positive):
-        """Menu label for a device entry: a checkmark/cross prefix showing
-        paired (Pair New Device list) or connected (Known Devices list)
-        status, per the Sleep-cast.md Bluetooth spec."""
-        icon = "✓" if is_positive else "✗"
+        """Menu label for a device entry: a checkmark/cross-style prefix
+        showing paired (Pair New Device list) or connected (Known Devices
+        list) status, per the Sleep-cast.md Bluetooth spec.
+
+        Real checkmark/cross glyphs (U+2713/U+2717) aren't in the bundled
+        JetBrainsMono font - it falls back to .notdef (an empty box) for
+        both, confirmed via the font's cmap table. "+"/"×" are actually
+        present and read the same way (positive/negative).
+        """
+        icon = "+" if is_positive else "×"
         return f"{icon} {device.name}"
 
     def _enter_bluetooth_pair(self):
