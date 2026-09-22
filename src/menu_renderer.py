@@ -120,6 +120,10 @@ class SimpleMenuUI:
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
 
+    # Discovery spinner (top-right of header)
+    SPINNER_FRAMES = ["|", "/", "-", "\\"]
+    SPINNER_INTERVAL = 0.15  # seconds per frame
+
     def __init__(self):
         # Load JetBrains Mono font
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
@@ -134,13 +138,16 @@ class SimpleMenuUI:
         available_width = self.WIDTH - 2 * self.PADDING
         return self.font.getlength(option.label) > available_width
 
-    def render(self, title, menu):
+    def render(self, title, menu, spinning=False, empty_text="(no options)"):
         """
         Render a menu's current state to an image.
 
         Args:
             title: Header text to display
             menu: SimpleMenu instance
+            spinning: Whether to show a small activity spinner top-right of the header
+                (e.g. while a Bluetooth scan is running)
+            empty_text: Text to show when the menu has no options
 
         Returns:
             PIL Image
@@ -150,6 +157,13 @@ class SimpleMenuUI:
 
         # Header
         draw.text((self.PADDING, self.PADDING), title, fill=self.COLOR_TEXT, font=self.font)
+
+        if spinning:
+            frame_idx = int(time.time() / self.SPINNER_INTERVAL) % len(self.SPINNER_FRAMES)
+            spinner_text = self.SPINNER_FRAMES[frame_idx]
+            spinner_width = self.font.getlength(spinner_text)
+            draw.text((self.WIDTH - self.PADDING - spinner_width, self.PADDING), spinner_text,
+                       fill=self.COLOR_TEXT, font=self.font)
 
         # Divider line
         y = self.PADDING + self.LINE_HEIGHT + 2
@@ -162,7 +176,7 @@ class SimpleMenuUI:
         available_width = self.WIDTH - 2 * self.PADDING
 
         if not options:
-            draw.text((self.PADDING, y), "(no options)", fill=self.COLOR_TEXT, font=self.font)
+            draw.text((self.PADDING, y), empty_text, fill=self.COLOR_TEXT, font=self.font)
         else:
             for i, option in enumerate(options):
                 if i == selected_idx:
@@ -345,3 +359,133 @@ class PlaybackUI:
         text_x = popup_x + (self.VOLUME_POPUP_WIDTH - text_width) // 2
         text_y = popup_y + 15
         draw.text((text_x, text_y), volume_text, fill=self.COLOR_TEXT, font=self.font_large)
+
+
+class StatusPopupUI:
+    """
+    Renders the spinner/success/error popup used for Bluetooth pair/connect
+    status (e.g. "Pairing with AirPods Pro...", then a success or error
+    message) - a centered box over whatever menu is currently on screen,
+    styled like the playback menu's volume popup.
+    """
+
+    WIDTH = 240
+    HEIGHT = 240
+
+    POPUP_WIDTH = 200
+    POPUP_HEIGHT = 90
+
+    COLOR_BG = "#2D132B"
+    COLOR_TEXT = "#7F1437"
+    COLOR_BORDER = "#7F1437"
+
+    SPINNER_FRAMES = ["|", "/", "-", "\\"]
+    SPINNER_INTERVAL = 0.15  # seconds per frame
+
+    ICONS = {"success": "✓", "error": "✗"}  # checkmark / cross
+
+    def __init__(self):
+        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
+        self.font = ImageFont.truetype(str(font_path), size=18)
+        self.font_icon = ImageFont.truetype(str(font_path), size=28)
+        self.scroll_state = ScrollState()
+
+    def render_over(self, base_image, text, phase):
+        """
+        Draw the popup onto an already-rendered image.
+
+        Args:
+            base_image: PIL Image to draw onto (mutated in place)
+            text: status text, e.g. "Pairing with AirPods Pro...", "Paired", "Not in range"
+            phase: "in_progress" | "success" | "error"
+
+        Returns:
+            base_image
+        """
+        draw = ImageDraw.Draw(base_image)
+
+        popup_x = (self.WIDTH - self.POPUP_WIDTH) // 2
+        popup_y = (self.HEIGHT - self.POPUP_HEIGHT) // 2
+
+        draw.rectangle(
+            [(popup_x, popup_y), (popup_x + self.POPUP_WIDTH, popup_y + self.POPUP_HEIGHT)],
+            fill=self.COLOR_BG,
+            outline=self.COLOR_BORDER,
+        )
+
+        if phase == "in_progress":
+            frame_idx = int(time.time() / self.SPINNER_INTERVAL) % len(self.SPINNER_FRAMES)
+            icon_text = self.SPINNER_FRAMES[frame_idx]
+        else:
+            icon_text = self.ICONS[phase]
+
+        icon_bbox = draw.textbbox((0, 0), icon_text, font=self.font_icon)
+        icon_width = icon_bbox[2] - icon_bbox[0]
+        icon_y = popup_y + 12
+        draw.text((popup_x + (self.POPUP_WIDTH - icon_width) // 2, icon_y), icon_text,
+                   fill=self.COLOR_TEXT, font=self.font_icon)
+
+        # Status text, centered if it fits, otherwise clipped and scrolled
+        # the same way an overlong list item scrolls (see scroll_text.py).
+        inner_padding = 10
+        text_y = popup_y + self.POPUP_HEIGHT - 34
+        available_width = self.POPUP_WIDTH - 2 * inner_padding
+        text_width = self.font.getlength(text)
+
+        if text_width <= available_width:
+            centered_x = popup_x + (self.POPUP_WIDTH - text_width) // 2
+            draw.text((centered_x, text_y), text, fill=self.COLOR_TEXT, font=self.font)
+        else:
+            box = (popup_x + inner_padding, text_y, popup_x + self.POPUP_WIDTH - inner_padding, text_y + 24)
+            max_offset = text_width - available_width
+            offset = self.scroll_state.get_offset(text, max_offset)
+            draw_clipped_text(base_image, box, text, self.font, self.COLOR_TEXT, self.COLOR_BG, offset)
+
+        return base_image
+
+
+class ToastUI:
+    """
+    Small transient message shown over the current menu - used for the
+    auto-reconnect-to-last-device outcome on startup/wake. Unlike
+    StatusPopupUI's modal popup, this shows only the final success/error
+    result (no spinner): the connect attempt happens silently in the
+    background while the user can keep navigating, and only the outcome
+    interrupts them, briefly.
+    """
+
+    WIDTH = 240
+    HEIGHT = 240
+    PADDING = 10
+
+    COLOR_BG = "#2D132B"
+    COLOR_TEXT = "#7F1437"
+    COLOR_BORDER = "#7F1437"
+
+    def __init__(self):
+        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
+        self.font = ImageFont.truetype(str(font_path), size=14)
+
+    def render_over(self, base_image, text):
+        """Draw the toast onto an already-rendered image. Returns base_image."""
+        draw = ImageDraw.Draw(base_image)
+
+        max_text_width = self.WIDTH - 2 * self.PADDING - 16
+        while self.font.getlength(text) > max_text_width and len(text) > 1:
+            text = text[:-4] + "..."
+
+        text_width = self.font.getlength(text)
+        box_width = min(self.WIDTH - 2 * self.PADDING, text_width + 16)
+        box_height = 26
+        box_x = (self.WIDTH - box_width) // 2
+        box_y = self.HEIGHT - self.PADDING - box_height
+
+        draw.rectangle(
+            [(box_x, box_y), (box_x + box_width, box_y + box_height)],
+            fill=self.COLOR_BG,
+            outline=self.COLOR_BORDER,
+        )
+        text_x = box_x + (box_width - text_width) // 2
+        draw.text((text_x, box_y + 6), text, fill=self.COLOR_TEXT, font=self.font)
+
+        return base_image

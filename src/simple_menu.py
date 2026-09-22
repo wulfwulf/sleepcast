@@ -33,6 +33,19 @@ class SimpleMenu:
             return self.options[self.selected_index]
         return None
 
+    def set_options(self, options):
+        """Replace the option list (e.g. a device list refreshing during a
+        scan), keeping the selection on the same value if it's still
+        present, otherwise clamping it back into range."""
+        selected = self.get_selected()
+        self.options = options
+        if selected is not None:
+            for i, option in enumerate(options):
+                if option.value == selected.value:
+                    self.selected_index = i
+                    return
+        self.selected_index = max(0, min(self.selected_index, len(options) - 1))
+
     def move_up(self):
         """Move selection up."""
         if self.options:

@@ -6,9 +6,10 @@ import time
 from pathlib import Path
 from enum import Enum
 
+from bluetooth_manager import BluetoothManager
 from display import Display
 from file_browser import FileBrowser
-from menu_renderer import FileBrowserUI, PlaybackUI, SimpleMenuUI
+from menu_renderer import FileBrowserUI, PlaybackUI, SimpleMenuUI, StatusPopupUI, ToastUI
 from input_handler import GamePi13InputHandler, ButtonAction
 from player import AudioPlayer
 from simple_menu import SimpleMenu, MenuOption
@@ -19,6 +20,8 @@ class MenuState(Enum):
     MAIN_MENU = "main_menu"
     FILE_BROWSER = "file_browser"
     BLUETOOTH = "bluetooth"
+    BLUETOOTH_PAIR = "bluetooth_pair"
+    BLUETOOTH_KNOWN = "bluetooth_known"
     PLAYBACK = "playback"
 
 
@@ -26,11 +29,14 @@ class SleepcastApp:
     """Main application handling file browser and playback menus."""
 
     SCROLL_REDRAW_INTERVAL = 0.05  # seconds between redraws while scrolling long text
+    BT_CHECK_INTERVAL = 0.1        # seconds between Bluetooth state polls
+    BT_POPUP_CLOSE_DELAY = 1.5     # seconds a pair/connect result stays up before auto-closing
+    BT_TOAST_DURATION = 2.5        # seconds the auto-reconnect result toast stays up
 
     def __init__(self, music_directory=None):
         """
         Initialize the application.
-        
+
         Args:
             music_directory: Path to music folder (defaults to library/)
         """
@@ -51,11 +57,28 @@ class SleepcastApp:
             MenuOption(label="Pair New Device", value="pair"),
             MenuOption(label="Connect to Known Device", value="connect"),
         ])
+        self.bluetooth_pair_menu = SimpleMenu(options=[])
+        self.bluetooth_known_menu = SimpleMenu(options=[])
 
         # Initialize UI renderers
         self.menu_ui = SimpleMenuUI()
         self.browser_ui = FileBrowserUI()
         self.playback_ui = PlaybackUI()
+        self.status_popup_ui = StatusPopupUI()
+        self.toast_ui = ToastUI()
+
+        # Bluetooth manager (BlueZ over D-Bus, see bluetooth_manager.py)
+        project_root = Path(__file__).parent.parent
+        self.bluetooth_manager = BluetoothManager(state_file=project_root / "state" / "bluetooth.json")
+        self.bluetooth_manager.start()
+
+        # Bluetooth popup ("Pairing with X..." / "Connecting to X...") and
+        # the small auto-reconnect result toast - see _update_bluetooth()
+        self.bt_popup = None
+        self.bt_toast = None
+        # Auto-reconnect to the last connected device stands in for "wake from
+        # sleep" until sleep mode is implemented; kicked off silently here.
+        self._startup_reconnect_op = self.bluetooth_manager.request_connect_last_known()
 
         # State management
         self.state = MenuState.MAIN_MENU
@@ -64,7 +87,8 @@ class SleepcastApp:
         self.volume_adjustment_time = None
         self.last_playback_update = 0
         self.last_scroll_check = 0
-        
+        self.last_bt_check = 0
+
         # Setup input callbacks
         self._setup_input_handlers()
     
@@ -87,6 +111,14 @@ class SleepcastApp:
             print("UP pressed")
             self.bluetooth_menu.move_up()
             self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH_PAIR:
+            if self.bt_popup is None:
+                self.bluetooth_pair_menu.move_up()
+                self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH_KNOWN:
+            if self.bt_popup is None:
+                self.bluetooth_known_menu.move_up()
+                self.needs_redraw = True
         elif self.state == MenuState.FILE_BROWSER:
             print("UP pressed")
             self.browser.move_up()
@@ -108,6 +140,14 @@ class SleepcastApp:
             print("DOWN pressed")
             self.bluetooth_menu.move_down()
             self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH_PAIR:
+            if self.bt_popup is None:
+                self.bluetooth_pair_menu.move_down()
+                self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH_KNOWN:
+            if self.bt_popup is None:
+                self.bluetooth_known_menu.move_down()
+                self.needs_redraw = True
         elif self.state == MenuState.FILE_BROWSER:
             print("DOWN pressed")
             self.browser.move_down()
@@ -147,7 +187,20 @@ class SleepcastApp:
         elif self.state == MenuState.BLUETOOTH:
             option = self.bluetooth_menu.get_selected()
             if option:
-                print(f"Selected: {option.label} (not implemented yet)")
+                if option.value == "pair":
+                    self._enter_bluetooth_pair()
+                elif option.value == "connect":
+                    self._enter_bluetooth_known()
+        elif self.state == MenuState.BLUETOOTH_PAIR:
+            if self.bt_popup is None:
+                option = self.bluetooth_pair_menu.get_selected()
+                if option:
+                    self._start_bt_operation(mode="pair", mac=option.value, name=option.label)
+        elif self.state == MenuState.BLUETOOTH_KNOWN:
+            if self.bt_popup is None:
+                option = self.bluetooth_known_menu.get_selected()
+                if option:
+                    self._start_bt_operation(mode="connect", mac=option.value, name=option.label)
         elif self.state == MenuState.FILE_BROWSER:
             item = self.browser.select()
             if item:
@@ -172,6 +225,17 @@ class SleepcastApp:
             print("CANCEL pressed - Returning to main menu")
             self.state = MenuState.MAIN_MENU
             self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH_PAIR:
+            if self.bt_popup is None:
+                print("CANCEL pressed - Returning to Bluetooth menu")
+                self.bluetooth_manager.stop_discovery()
+                self.state = MenuState.BLUETOOTH
+                self.needs_redraw = True
+        elif self.state == MenuState.BLUETOOTH_KNOWN:
+            if self.bt_popup is None:
+                print("CANCEL pressed - Returning to Bluetooth menu")
+                self.state = MenuState.BLUETOOTH
+                self.needs_redraw = True
         elif self.state == MenuState.FILE_BROWSER:
             print("CANCEL pressed")
             if self.browser.back():
@@ -192,9 +256,101 @@ class SleepcastApp:
             return self.menu_ui.needs_scroll_redraw(self.main_menu)
         elif self.state == MenuState.BLUETOOTH:
             return self.menu_ui.needs_scroll_redraw(self.bluetooth_menu)
+        elif self.state == MenuState.BLUETOOTH_PAIR:
+            return self.menu_ui.needs_scroll_redraw(self.bluetooth_pair_menu)
+        elif self.state == MenuState.BLUETOOTH_KNOWN:
+            return self.menu_ui.needs_scroll_redraw(self.bluetooth_known_menu)
         elif self.state == MenuState.FILE_BROWSER:
             return self.browser_ui.needs_scroll_redraw(self.browser)
         return False
+
+    def _enter_bluetooth_pair(self):
+        """Enter the Pair New Device menu and start scanning."""
+        print("Selected: Pair New Device")
+        self.bluetooth_pair_menu.set_options([])
+        self.bluetooth_manager.start_discovery()
+        self.state = MenuState.BLUETOOTH_PAIR
+        self.needs_redraw = True
+
+    def _enter_bluetooth_known(self):
+        """Enter the Connect to Known Device menu, listing paired devices."""
+        print("Selected: Connect to Known Device")
+        self._refresh_known_devices()
+        self.state = MenuState.BLUETOOTH_KNOWN
+        self.needs_redraw = True
+
+    def _refresh_known_devices(self):
+        """Reload the known/paired device list from BlueZ."""
+        devices = self.bluetooth_manager.get_known_devices()
+        self.bluetooth_known_menu.set_options([
+            MenuOption(label=d.name, value=d.mac) for d in devices
+        ])
+
+    def _start_bt_operation(self, mode, mac, name):
+        """Kick off a pair or connect request and show its progress popup.
+
+        Args:
+            mode: "pair" or "connect"
+            mac: target device's MAC address
+            name: target device's display name, for the popup text
+        """
+        print(f"Selected: {name} ({mode})")
+        if mode == "pair":
+            operation = self.bluetooth_manager.request_pair(mac)
+            message = f"Pairing with {name}..."
+        else:
+            operation = self.bluetooth_manager.request_connect(mac)
+            message = f"Connecting to {name}..."
+
+        self.bt_popup = {
+            "operation": operation,
+            "phase": "in_progress",
+            "message": message,
+            "result_time": None,
+        }
+        self.needs_redraw = True
+
+    def _update_bluetooth(self):
+        """Poll Bluetooth manager state: pair/connect popup progress, the
+        live discovered-device list, and the startup auto-reconnect result.
+        Called on a throttled timer from run(), not every loop tick.
+        """
+        now = time.time()
+
+        if self._startup_reconnect_op is not None and self._startup_reconnect_op.done():
+            result = self._startup_reconnect_op.result()
+            self._startup_reconnect_op = None
+            self.bt_toast = {
+                "message": "Connected" if result.success else result.message,
+                "start_time": now,
+            }
+            self.needs_redraw = True
+
+        if self.bt_toast is not None:
+            if now - self.bt_toast["start_time"] >= self.BT_TOAST_DURATION:
+                self.bt_toast = None
+            self.needs_redraw = True
+
+        if self.bt_popup is not None:
+            if self.bt_popup["phase"] == "in_progress":
+                operation = self.bt_popup["operation"]
+                if operation.done():
+                    result = operation.result()
+                    self.bt_popup["phase"] = "success" if result.success else "error"
+                    self.bt_popup["message"] = result.message
+                    self.bt_popup["result_time"] = now
+                    if self.state == MenuState.BLUETOOTH_KNOWN:
+                        self._refresh_known_devices()
+            elif now - self.bt_popup["result_time"] >= self.BT_POPUP_CLOSE_DELAY:
+                self.bt_popup = None
+            self.needs_redraw = True
+
+        if self.state == MenuState.BLUETOOTH_PAIR and self.bt_popup is None:
+            devices = self.bluetooth_manager.get_discovered_devices()
+            self.bluetooth_pair_menu.set_options([
+                MenuOption(label=d.name, value=d.mac) for d in devices
+            ])
+            self.needs_redraw = True
 
     def _start_playback(self, file_path):
         """Start playback of a file."""
@@ -228,6 +384,17 @@ class SleepcastApp:
             image = self.menu_ui.render("Sleepcast", self.main_menu)
         elif self.state == MenuState.BLUETOOTH:
             image = self.menu_ui.render("Bluetooth", self.bluetooth_menu)
+        elif self.state == MenuState.BLUETOOTH_PAIR:
+            image = self.menu_ui.render(
+                "Pair New Device", self.bluetooth_pair_menu,
+                spinning=self.bluetooth_manager.is_discovering(),
+                empty_text="Searching...",
+            )
+        elif self.state == MenuState.BLUETOOTH_KNOWN:
+            image = self.menu_ui.render(
+                "Known Devices", self.bluetooth_known_menu,
+                empty_text="No known devices",
+            )
         elif self.state == MenuState.FILE_BROWSER:
             image = self.browser_ui.render(self.browser)
         elif self.state == MenuState.PLAYBACK:
@@ -241,6 +408,14 @@ class SleepcastApp:
                     self.volume_adjustment_time = None
 
             image = self.playback_ui.render(self.player, show_volume=show_volume)
+
+        # Bluetooth pair/connect popup takes priority over the auto-reconnect
+        # toast - they can't really both be showing in practice (the toast is
+        # startup-only and short-lived), but keep this deterministic.
+        if self.bt_popup is not None:
+            image = self.status_popup_ui.render_over(image, self.bt_popup["message"], self.bt_popup["phase"])
+        elif self.bt_toast is not None:
+            image = self.toast_ui.render_over(image, self.bt_toast["message"])
 
         self.display.show(image)
     
@@ -282,6 +457,15 @@ class SleepcastApp:
                         if self._current_selection_needs_scroll():
                             self.needs_redraw = True
 
+                # Poll Bluetooth manager state (popup/toast progress, live
+                # discovered-device list) on its own throttled timer - this
+                # runs regardless of menu state so the auto-reconnect toast
+                # can appear wherever the user currently is.
+                current_time = time.time()
+                if current_time - self.last_bt_check >= self.BT_CHECK_INTERVAL:
+                    self.last_bt_check = current_time
+                    self._update_bluetooth()
+
                 time.sleep(0.01)  # Small sleep to prevent CPU spinning
         
         except KeyboardInterrupt:
@@ -294,6 +478,7 @@ class SleepcastApp:
         """Clean up resources."""
         print("Cleaning up...")
         self._stop_playback()
+        self.bluetooth_manager.stop()
         self.display.clear()
         self.display.close()
         self.input_handler.close()

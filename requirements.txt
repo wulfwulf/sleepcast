@@ -1,4 +1,4 @@
-dbus-next==0.2.3
+dbus-fast==5.0.22
 python-vlc==3.0.21203
 pillow>=10.0.0
 numpy>=1.24.0

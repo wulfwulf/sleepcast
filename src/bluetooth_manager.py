@@ -1,0 +1,500 @@
+"""
+Bluetooth manager: BlueZ D-Bus integration over dbus-fast.
+
+BlueZ is driven entirely over D-Bus (see bluetooth-airpods-integration.md).
+dbus-fast is asyncio-native, so this module runs its own event loop on a
+background thread and exposes a thread-safe, non-blocking API that the
+app's synchronous main loop can poll each tick without ever awaiting
+anything itself.
+
+Findings this module implements (see bluetooth-airpods-integration.md for
+the full hardware-verified writeup):
+- A custom org.bluez.Agent1 is registered and auto-approves every
+  authorization/confirmation callback, since there's no UI for a human to
+  answer an interactive prompt and an unanswered one stalls the connection
+  (3.2).
+- Trusted is reasserted immediately before every connect attempt, not just
+  once after pairing, since it can't be relied on to have stayed set (3.2).
+- Connect errors are classified by their D-Bus error text so
+  br-connection-page-timeout (device physically unreachable, e.g. AirPods
+  case closed) is handled differently from an auth stall like
+  br-connection-canceled/refused/unknown (3.1-3.3).
+- Profile-scoped connect (A2DP sink UUID) is used instead of the
+  multi-profile Connect(), matching the confirmed-working `bluetoothctl
+  connect <mac> a2dp-sink` flow (4).
+"""
+
+import asyncio
+import json
+import threading
+from concurrent.futures import Future
+from dataclasses import dataclass
+from pathlib import Path
+
+from dbus_fast import BusType, Variant
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
+from dbus_fast.service import ServiceInterface, method
+
+BLUEZ_SERVICE = "org.bluez"
+ADAPTER_PATH = "/org/bluez/hci0"
+AGENT_PATH = "/org/sleepcast/agent"
+
+# A2DP Sink service class UUID. The AirPods are the sink and the Pi is the
+# source, so this is the profile the Pi connects *to* on the AirPods' side.
+A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
+
+CONNECT_TIMEOUT = 10.0  # seconds - matches the Sleep-cast.md Bluetooth spec
+
+_ERROR_MESSAGES = {
+    "page_timeout": "Not in range",
+    "auth_stall": "Connection failed",
+    "profile_unavailable": "Bluetooth unavailable",
+    "unknown": "Connection failed",
+}
+
+
+@dataclass
+class DeviceInfo:
+    """A Bluetooth device as shown in a device-list menu."""
+    mac: str
+    name: str
+    paired: bool = False
+    connected: bool = False
+
+
+@dataclass
+class OperationResult:
+    """Outcome of a pair/connect request, as polled from the main loop."""
+    success: bool
+    message: str
+    error_kind: str = None  # "page_timeout" | "auth_stall" | "profile_unavailable" | "unknown" | None
+
+
+@dataclass
+class ConnectionState:
+    mac: str = None
+    name: str = None
+    connected: bool = False
+
+
+def _mac_to_path(mac):
+    return f"{ADAPTER_PATH}/dev_{mac.replace(':', '_').upper()}"
+
+
+def _classify_error(exc):
+    """Map a D-Bus error's text to one of the failure modes in
+    bluetooth-airpods-integration.md section 3, so the caller can decide
+    whether to retry, back off, or surface an environment problem."""
+    text = str(exc).lower()
+    if "page-timeout" in text or "page timeout" in text:
+        return "page_timeout"
+    if "profile-unavailable" in text:
+        return "profile_unavailable"
+    if "canceled" in text or "cancelled" in text or "refused" in text or "connection-unknown" in text:
+        return "auth_stall"
+    return "unknown"
+
+
+class _Agent(ServiceInterface):
+    """org.bluez.Agent1 that auto-approves everything.
+
+    This is a single-purpose unattended device with one known peer
+    (AirPods) and no UI for answering an interactive prompt, so every
+    callback approves by returning normally (BlueZ treats a raised
+    org.bluez.Error.Rejected/.Canceled as a refusal and a normal return as
+    approval - there is no "yes" to send otherwise).
+    """
+
+    def __init__(self):
+        super().__init__("org.bluez.Agent1")
+
+    @method()
+    def Release(self):
+        pass
+
+    @method()
+    def RequestPinCode(self, device: "o") -> "s":
+        return "0000"
+
+    @method()
+    def DisplayPinCode(self, device: "o", pincode: "s"):
+        pass
+
+    @method()
+    def RequestPasskey(self, device: "o") -> "u":
+        return 0
+
+    @method()
+    def DisplayPasskey(self, device: "o", passkey: "u", entered: "q"):
+        pass
+
+    @method()
+    def RequestConfirmation(self, device: "o", passkey: "u"):
+        pass
+
+    @method()
+    def RequestAuthorization(self, device: "o"):
+        pass
+
+    @method()
+    def AuthorizeService(self, device: "o", uuid: "s"):
+        pass
+
+    @method()
+    def Cancel(self):
+        pass
+
+
+class BluetoothManager:
+    """Thread-safe façade over BlueZ, driven from a background asyncio loop.
+
+    Every public method is safe to call from the synchronous main loop and
+    returns immediately. Pair/connect requests return a
+    concurrent.futures.Future[OperationResult] to be polled with
+    `.done()`/`.result()` rather than awaited or blocked on.
+    """
+
+    def __init__(self, state_file):
+        self.state_file = Path(state_file)
+
+        self._loop = None
+        self._thread = None
+        self._bus = None
+        self._agent = None
+        self._ready = threading.Event()
+
+        self._discovering = False
+        self._discover_task = None
+        self._devices_lock = threading.Lock()
+        self._discovered = {}  # mac -> DeviceInfo
+
+        self._connection_lock = threading.Lock()
+        self._connection_state = ConnectionState()
+        self._watched_macs = set()
+
+    # -- lifecycle --------------------------------------------------
+
+    def start(self):
+        """Start the background event loop and block (briefly) until the
+        agent is registered and the adapter is powered on."""
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=10.0)
+
+    def stop(self):
+        if self._loop is None:
+            return
+        asyncio.run_coroutine_threadsafe(self._shutdown(), self._loop)
+        if self._thread:
+            self._thread.join(timeout=5.0)
+
+    def _run_loop(self):
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._loop.create_task(self._setup())
+        self._loop.run_forever()
+
+    async def _setup(self):
+        try:
+            self._bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+            self._agent = _Agent()
+            self._bus.export(AGENT_PATH, self._agent)
+
+            agent_manager = await self._proxy("/org/bluez", "org.bluez.AgentManager1")
+            await agent_manager.call_register_agent(AGENT_PATH, "NoInputNoOutput")
+            await agent_manager.call_request_default_agent(AGENT_PATH)
+
+            props = await self._props(ADAPTER_PATH)
+            await props.call_set("org.bluez.Adapter1", "Powered", Variant("b", True))
+        except Exception as e:
+            print(f"[bluetooth] setup failed: {e!r}")
+        finally:
+            self._ready.set()
+
+    async def _shutdown(self):
+        try:
+            await self._stop_discovery_async()
+        except Exception:
+            pass
+        if self._bus:
+            self._bus.disconnect()
+        self._loop.stop()
+
+    # -- D-Bus helpers ------------------------------------------------
+
+    async def _proxy(self, path, iface_name):
+        introspection = await self._bus.introspect(BLUEZ_SERVICE, path)
+        obj = self._bus.get_proxy_object(BLUEZ_SERVICE, path, introspection)
+        return obj.get_interface(iface_name)
+
+    async def _props(self, path):
+        return await self._proxy(path, "org.freedesktop.DBus.Properties")
+
+    # -- discovery (Pair New Device) -----------------------------------
+
+    def start_discovery(self):
+        if self._loop is None:
+            return
+        asyncio.run_coroutine_threadsafe(self._start_discovery_async(), self._loop)
+
+    def stop_discovery(self):
+        if self._loop is None:
+            return
+        asyncio.run_coroutine_threadsafe(self._stop_discovery_async(), self._loop)
+
+    def is_discovering(self):
+        return self._discovering
+
+    def get_discovered_devices(self):
+        """Snapshot of currently-visible, named devices, sorted by name.
+        Unnamed devices (anonymous BLE advertisers) are filtered out."""
+        with self._devices_lock:
+            return sorted(self._discovered.values(), key=lambda d: d.name.lower())
+
+    async def _start_discovery_async(self):
+        if self._discovering:
+            return
+        try:
+            adapter = await self._proxy(ADAPTER_PATH, "org.bluez.Adapter1")
+            await adapter.call_start_discovery()
+            self._discovering = True
+            with self._devices_lock:
+                self._discovered = {}
+            self._discover_task = self._loop.create_task(self._poll_discovered())
+        except DBusError as e:
+            print(f"[bluetooth] start_discovery failed: {e!r}")
+
+    async def _stop_discovery_async(self):
+        if not self._discovering:
+            return
+        self._discovering = False
+        if self._discover_task:
+            self._discover_task.cancel()
+            self._discover_task = None
+        try:
+            adapter = await self._proxy(ADAPTER_PATH, "org.bluez.Adapter1")
+            await adapter.call_stop_discovery()
+        except DBusError:
+            pass
+        with self._devices_lock:
+            self._discovered = {}
+
+    async def _poll_discovered(self):
+        # GetManagedObjects() polled on an interval is simpler and plenty
+        # responsive for a "nearby devices" list than wiring up
+        # InterfacesAdded/PropertiesChanged signals for every candidate
+        # device - unlike the operational Connected-state tracking in
+        # _watch_device, nothing here needs sub-second reactivity.
+        try:
+            om = await self._proxy("/", "org.freedesktop.DBus.ObjectManager")
+            while self._discovering:
+                objects = await om.call_get_managed_objects()
+                found = {}
+                for path, ifaces in objects.items():
+                    if not path.startswith(ADAPTER_PATH + "/"):
+                        continue
+                    dev = ifaces.get("org.bluez.Device1")
+                    if not dev:
+                        continue
+                    name = dev.get("Name")
+                    address = dev.get("Address")
+                    if name is None or address is None:
+                        continue
+                    paired = dev.get("Paired")
+                    found[address.value] = DeviceInfo(
+                        mac=address.value,
+                        name=name.value,
+                        paired=bool(paired and paired.value),
+                    )
+                with self._devices_lock:
+                    self._discovered = found
+                await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            print(f"[bluetooth] discovery poll failed: {e!r}")
+
+    # -- known/paired devices (Connect to Known Device) ------------------
+
+    def get_known_devices(self):
+        """Paired devices, sorted by name. This is a single fast local
+        D-Bus call (no network round-trip), so it's fine to block the
+        caller briefly rather than route it through the Future/poll
+        pattern used for pair/connect."""
+        if self._loop is None:
+            return []
+        future = asyncio.run_coroutine_threadsafe(self._get_known_devices_async(), self._loop)
+        try:
+            return future.result(timeout=5.0)
+        except Exception as e:
+            print(f"[bluetooth] get_known_devices failed: {e!r}")
+            return []
+
+    async def _get_known_devices_async(self):
+        om = await self._proxy("/", "org.freedesktop.DBus.ObjectManager")
+        objects = await om.call_get_managed_objects()
+        result = []
+        for path, ifaces in objects.items():
+            if not path.startswith(ADAPTER_PATH + "/"):
+                continue
+            dev = ifaces.get("org.bluez.Device1")
+            if not dev:
+                continue
+            paired = dev.get("Paired")
+            if not paired or not paired.value:
+                continue
+            name = dev.get("Name")
+            address = dev.get("Address")
+            if name is None or address is None:
+                continue
+            connected = dev.get("Connected")
+            result.append(DeviceInfo(
+                mac=address.value,
+                name=name.value,
+                paired=True,
+                connected=bool(connected and connected.value),
+            ))
+        result.sort(key=lambda d: d.name.lower())
+        return result
+
+    # -- pair / connect -------------------------------------------------
+
+    def request_pair(self, mac):
+        """Pair with and trust `mac`. Returns a Future[OperationResult]."""
+        result = Future()
+        if self._loop is None:
+            result.set_result(OperationResult(False, "Bluetooth unavailable", "profile_unavailable"))
+            return result
+        asyncio.run_coroutine_threadsafe(self._pair_async(mac, result), self._loop)
+        return result
+
+    async def _pair_async(self, mac, result):
+        try:
+            path = _mac_to_path(mac)
+            device = await self._proxy(path, "org.bluez.Device1")
+            props = await self._props(path)
+
+            already_paired = False
+            try:
+                paired = await props.call_get("org.bluez.Device1", "Paired")
+                already_paired = bool(paired.value)
+            except DBusError:
+                pass
+
+            if not already_paired:
+                await asyncio.wait_for(device.call_pair(), timeout=CONNECT_TIMEOUT)
+
+            # Must be re-applied every time, including right after pairing -
+            # see the module docstring / integration doc 3.2.
+            await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
+            result.set_result(OperationResult(True, "Paired"))
+        except asyncio.TimeoutError:
+            result.set_result(OperationResult(False, "Not in range", "page_timeout"))
+        except DBusError as e:
+            kind = _classify_error(e)
+            result.set_result(OperationResult(False, _ERROR_MESSAGES[kind], kind))
+        except Exception as e:
+            print(f"[bluetooth] pair failed: {e!r}")
+            result.set_result(OperationResult(False, "Failed", "unknown"))
+
+    def request_connect(self, mac, timeout=CONNECT_TIMEOUT):
+        """Connect the A2DP profile to `mac`. Returns a Future[OperationResult]."""
+        result = Future()
+        if self._loop is None:
+            result.set_result(OperationResult(False, "Bluetooth unavailable", "profile_unavailable"))
+            return result
+        asyncio.run_coroutine_threadsafe(self._connect_async(mac, timeout, result), self._loop)
+        return result
+
+    def request_connect_last_known(self, timeout=CONNECT_TIMEOUT):
+        """Auto-reconnect to the last device we successfully connected to,
+        if any. Returns None (nothing to do) or a Future[OperationResult]."""
+        mac = self._load_last_connected()
+        if not mac:
+            return None
+        return self.request_connect(mac, timeout=timeout)
+
+    async def _connect_async(self, mac, timeout, result, _retried=False):
+        try:
+            path = _mac_to_path(mac)
+            device = await self._proxy(path, "org.bluez.Device1")
+            props = await self._props(path)
+
+            # Reasserted before every connect, not just after pairing -
+            # Trusted can't be relied on to have stayed set (3.2).
+            await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
+
+            # Profile-scoped connect avoids a known BlueZ issue where
+            # simultaneous multi-profile connects can collide and both get
+            # refused (integration doc, section 4).
+            await asyncio.wait_for(device.call_connect_profile(A2DP_SINK_UUID), timeout=timeout)
+
+            name = await props.call_get("org.bluez.Device1", "Name")
+            self._set_connection_state(mac, name.value, True)
+            self._save_last_connected(mac)
+            await self._watch_device(mac)
+            result.set_result(OperationResult(True, "Connected"))
+        except asyncio.TimeoutError:
+            result.set_result(OperationResult(False, "Not in range", "page_timeout"))
+        except DBusError as e:
+            kind = _classify_error(e)
+            if kind == "auth_stall" and not _retried:
+                # Auth stalls are almost always a stale Trusted flag (3.2) -
+                # one retry after re-asserting it resolves the common case
+                # without escalating to a full remove/re-pair.
+                await self._connect_async(mac, timeout, result, _retried=True)
+                return
+            result.set_result(OperationResult(False, _ERROR_MESSAGES[kind], kind))
+        except Exception as e:
+            print(f"[bluetooth] connect failed: {e!r}")
+            result.set_result(OperationResult(False, "Connection failed", "unknown"))
+
+    # -- connection state / spontaneous reconnect tracking ----------------
+
+    def get_connection_state(self):
+        with self._connection_lock:
+            return ConnectionState(**vars(self._connection_state))
+
+    def _set_connection_state(self, mac, name, connected):
+        with self._connection_lock:
+            self._connection_state = ConnectionState(mac=mac, name=name, connected=connected)
+
+    async def _watch_device(self, mac):
+        """Subscribe to Connected changes on this device so drops and the
+        AirPods' own spontaneous reconnects (integration doc, section 4)
+        are picked up without polling. Once-only per mac per app run."""
+        if mac in self._watched_macs:
+            return
+        self._watched_macs.add(mac)
+
+        path = _mac_to_path(mac)
+        props = await self._props(path)
+
+        def on_properties_changed(interface, changed, invalidated):
+            if interface != "org.bluez.Device1" or "Connected" not in changed:
+                return
+            connected = changed["Connected"].value
+            with self._connection_lock:
+                name = self._connection_state.name if self._connection_state.mac == mac else None
+            self._set_connection_state(mac, name, connected)
+            if connected:
+                self._save_last_connected(mac)
+
+        props.on_properties_changed(on_properties_changed)
+
+    # -- persistence ------------------------------------------------------
+
+    def _save_last_connected(self, mac):
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            self.state_file.write_text(json.dumps({"last_connected_mac": mac}))
+        except OSError as e:
+            print(f"[bluetooth] failed to save state: {e!r}")
+
+    def _load_last_connected(self):
+        try:
+            data = json.loads(self.state_file.read_text())
+            return data.get("last_connected_mac")
+        except (OSError, json.JSONDecodeError):
+            return None
