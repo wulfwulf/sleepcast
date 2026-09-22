@@ -21,7 +21,6 @@ class FileBrowserUI:
     COLOR_BG = "#2D132B"
     COLOR_TEXT = "#7F1437"
     COLOR_FILE = "#C72B40"
-    COLOR_HIGHLIGHT_BG = "#7F1437"
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
 
@@ -99,7 +98,7 @@ class FileBrowserUI:
                     max_offset = max(0, text_width(text, self.char_width) - available_width)
                     offset = self.scroll_state.get_offset(str(item.path), max_offset)
                     visible_text, draw_x = visible_window(text, self.char_width, offset, available_width)
-                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
+                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, color, draw_x)
                 else:
                     display_text = truncate_to_width(text, self.char_width, available_width)
                     draw.text((self.PADDING, y), display_text, fill=color, font=self.font)
@@ -121,7 +120,6 @@ class SimpleMenuUI:
     COLOR_BG = "#2D132B"
     COLOR_TEXT = "#7F1437"
     COLOR_FILE = "#C72B40"
-    COLOR_HIGHLIGHT_BG = "#7F1437"
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
 
@@ -193,7 +191,7 @@ class SimpleMenuUI:
                     max_offset = max(0, text_width(option.label, self.char_width) - available_width)
                     offset = self.scroll_state.get_offset(option.value, max_offset)
                     visible_text, draw_x = visible_window(option.label, self.char_width, offset, available_width)
-                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
+                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, color, draw_x)
                 else:
                     display_text = truncate_to_width(option.label, self.char_width, available_width)
                     draw.text((self.PADDING, y), display_text, fill=color, font=self.font)
