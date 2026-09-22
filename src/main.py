@@ -59,6 +59,11 @@ class SleepcastApp:
         ])
         self.bluetooth_pair_menu = SimpleMenu(options=[])
         self.bluetooth_known_menu = SimpleMenu(options=[])
+        # mac -> DeviceInfo for whichever list is currently shown, so a
+        # CONFIRM press knows whether to pair/unpair or connect/disconnect
+        # without another (possibly blocking) manager call.
+        self.bluetooth_pair_devices = {}
+        self.bluetooth_known_devices = {}
 
         # Initialize UI renderers
         self.menu_ui = SimpleMenuUI()
@@ -194,13 +199,17 @@ class SleepcastApp:
         elif self.state == MenuState.BLUETOOTH_PAIR:
             if self.bt_popup is None:
                 option = self.bluetooth_pair_menu.get_selected()
-                if option:
-                    self._start_bt_operation(mode="pair", mac=option.value, name=option.label)
+                device = self.bluetooth_pair_devices.get(option.value) if option else None
+                if device:
+                    mode = "unpair" if device.paired else "pair"
+                    self._start_bt_operation(mode=mode, mac=device.mac, name=device.name)
         elif self.state == MenuState.BLUETOOTH_KNOWN:
             if self.bt_popup is None:
                 option = self.bluetooth_known_menu.get_selected()
-                if option:
-                    self._start_bt_operation(mode="connect", mac=option.value, name=option.label)
+                device = self.bluetooth_known_devices.get(option.value) if option else None
+                if device:
+                    mode = "disconnect" if device.connected else "connect"
+                    self._start_bt_operation(mode=mode, mac=device.mac, name=device.name)
         elif self.state == MenuState.FILE_BROWSER:
             item = self.browser.select()
             if item:
@@ -264,9 +273,18 @@ class SleepcastApp:
             return self.browser_ui.needs_scroll_redraw(self.browser)
         return False
 
+    @staticmethod
+    def _device_label(device, is_positive):
+        """Menu label for a device entry: a checkmark/cross prefix showing
+        paired (Pair New Device list) or connected (Known Devices list)
+        status, per the Sleep-cast.md Bluetooth spec."""
+        icon = "✓" if is_positive else "✗"
+        return f"{icon} {device.name}"
+
     def _enter_bluetooth_pair(self):
         """Enter the Pair New Device menu and start scanning."""
         print("Selected: Pair New Device")
+        self.bluetooth_pair_devices = {}
         self.bluetooth_pair_menu.set_options([])
         self.bluetooth_manager.start_discovery()
         self.state = MenuState.BLUETOOTH_PAIR
@@ -280,17 +298,21 @@ class SleepcastApp:
         self.needs_redraw = True
 
     def _refresh_known_devices(self):
-        """Reload the known/paired device list from BlueZ."""
+        """Reload the known/paired device list from BlueZ. A device that's
+        been unpaired (from the Pair New Device menu) simply won't be
+        Paired anymore, so it naturally drops out of this list."""
         devices = self.bluetooth_manager.get_known_devices()
+        self.bluetooth_known_devices = {d.mac: d for d in devices}
         self.bluetooth_known_menu.set_options([
-            MenuOption(label=d.name, value=d.mac) for d in devices
+            MenuOption(label=self._device_label(d, d.connected), value=d.mac) for d in devices
         ])
 
     def _start_bt_operation(self, mode, mac, name):
-        """Kick off a pair or connect request and show its progress popup.
+        """Kick off a pair/unpair/connect/disconnect request and show its
+        progress popup.
 
         Args:
-            mode: "pair" or "connect"
+            mode: "pair", "unpair", "connect", or "disconnect"
             mac: target device's MAC address
             name: target device's display name, for the popup text
         """
@@ -298,9 +320,15 @@ class SleepcastApp:
         if mode == "pair":
             operation = self.bluetooth_manager.request_pair(mac)
             message = f"Pairing with {name}..."
-        else:
+        elif mode == "unpair":
+            operation = self.bluetooth_manager.request_unpair(mac)
+            message = f"Unpairing {name}..."
+        elif mode == "connect":
             operation = self.bluetooth_manager.request_connect(mac)
             message = f"Connecting to {name}..."
+        else:
+            operation = self.bluetooth_manager.request_disconnect(mac)
+            message = f"Disconnecting {name}..."
 
         self.bt_popup = {
             "operation": operation,
@@ -347,8 +375,9 @@ class SleepcastApp:
 
         if self.state == MenuState.BLUETOOTH_PAIR and self.bt_popup is None:
             devices = self.bluetooth_manager.get_discovered_devices()
+            self.bluetooth_pair_devices = {d.mac: d for d in devices}
             self.bluetooth_pair_menu.set_options([
-                MenuOption(label=d.name, value=d.mac) for d in devices
+                MenuOption(label=self._device_label(d, d.paired), value=d.mac) for d in devices
             ])
             self.needs_redraw = True
 

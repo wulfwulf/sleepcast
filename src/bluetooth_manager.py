@@ -45,6 +45,7 @@ AGENT_PATH = "/org/sleepcast/agent"
 A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
 
 CONNECT_TIMEOUT = 10.0  # seconds - matches the Sleep-cast.md Bluetooth spec
+SHORT_OP_TIMEOUT = 5.0  # seconds - disconnect/unpair are local/fast, no need for the full connect budget
 
 _ERROR_MESSAGES = {
     "page_timeout": "Not in range",
@@ -172,6 +173,7 @@ class BluetoothManager:
         self._connection_lock = threading.Lock()
         self._connection_state = ConnectionState()
         self._watched_macs = set()
+        self._watch_handles = {}  # mac -> (Properties proxy interface, callback)
 
     # -- lifecycle --------------------------------------------------
 
@@ -450,6 +452,61 @@ class BluetoothManager:
             print(f"[bluetooth] connect failed: {e!r}")
             result.set_result(OperationResult(False, "Connection failed", "unknown"))
 
+    def request_disconnect(self, mac):
+        """Disconnect (but keep paired/trusted) `mac`. Returns a Future[OperationResult]."""
+        result = Future()
+        if self._loop is None:
+            result.set_result(OperationResult(False, "Bluetooth unavailable", "profile_unavailable"))
+            return result
+        asyncio.run_coroutine_threadsafe(self._disconnect_async(mac, result), self._loop)
+        return result
+
+    async def _disconnect_async(self, mac, result):
+        try:
+            device = await self._proxy(_mac_to_path(mac), "org.bluez.Device1")
+            await asyncio.wait_for(device.call_disconnect(), timeout=SHORT_OP_TIMEOUT)
+            self._set_connection_state(mac, None, False)
+            result.set_result(OperationResult(True, "Disconnected"))
+        except asyncio.TimeoutError:
+            result.set_result(OperationResult(False, "Disconnect failed", "unknown"))
+        except DBusError as e:
+            result.set_result(OperationResult(False, "Disconnect failed", _classify_error(e)))
+        except Exception as e:
+            print(f"[bluetooth] disconnect failed: {e!r}")
+            result.set_result(OperationResult(False, "Disconnect failed", "unknown"))
+
+    def request_unpair(self, mac):
+        """Unpair (forget) `mac` entirely - removes the bond, trust, and
+        cached services, matching `bluetoothctl remove`. Returns a
+        Future[OperationResult]."""
+        result = Future()
+        if self._loop is None:
+            result.set_result(OperationResult(False, "Bluetooth unavailable", "profile_unavailable"))
+            return result
+        asyncio.run_coroutine_threadsafe(self._unpair_async(mac, result), self._loop)
+        return result
+
+    async def _unpair_async(self, mac, result):
+        try:
+            adapter = await self._proxy(ADAPTER_PATH, "org.bluez.Adapter1")
+            # RemoveDevice deletes the Device1 object entirely (bond, trust,
+            # cached services) - this IS the unpair operation in BlueZ,
+            # there's no separate "just clear Paired" call.
+            await asyncio.wait_for(adapter.call_remove_device(_mac_to_path(mac)), timeout=SHORT_OP_TIMEOUT)
+            self._unwatch_device(mac)
+            with self._connection_lock:
+                if self._connection_state.mac == mac:
+                    self._connection_state = ConnectionState()
+            self._clear_last_connected_if_matches(mac)
+            result.set_result(OperationResult(True, "Unpaired"))
+        except asyncio.TimeoutError:
+            result.set_result(OperationResult(False, "Unpair failed", "unknown"))
+        except DBusError as e:
+            result.set_result(OperationResult(False, "Unpair failed", _classify_error(e)))
+        except Exception as e:
+            print(f"[bluetooth] unpair failed: {e!r}")
+            result.set_result(OperationResult(False, "Unpair failed", "unknown"))
+
     # -- connection state / spontaneous reconnect tracking ----------------
 
     def get_connection_state(self):
@@ -482,6 +539,22 @@ class BluetoothManager:
                 self._save_last_connected(mac)
 
         props.on_properties_changed(on_properties_changed)
+        self._watch_handles[mac] = (props, on_properties_changed)
+
+    def _unwatch_device(self, mac):
+        """Undo _watch_device. Needed before unpair: RemoveDevice deletes
+        the Device1 object, but a later re-pair recreates a new object at
+        the same path, and a stale match rule from before removal would
+        otherwise also fire for that new object (same path/interface/signal),
+        double-invoking the callback."""
+        self._watched_macs.discard(mac)
+        handle = self._watch_handles.pop(mac, None)
+        if handle:
+            props, callback = handle
+            try:
+                props.off_properties_changed(callback)
+            except Exception:
+                pass
 
     # -- persistence ------------------------------------------------------
 
@@ -498,3 +571,11 @@ class BluetoothManager:
             return data.get("last_connected_mac")
         except (OSError, json.JSONDecodeError):
             return None
+
+    def _clear_last_connected_if_matches(self, mac):
+        if self._load_last_connected() != mac:
+            return
+        try:
+            self.state_file.unlink()
+        except OSError:
+            pass
