@@ -527,6 +527,21 @@ class BluetoothManager:
         asyncio.run_coroutine_threadsafe(self._disconnect_async(mac, result), self._loop)
         return result
 
+    def disconnect_all(self, timeout=SHORT_OP_TIMEOUT):
+        """Disconnect whichever device is currently connected, if any.
+        Blocks until done (or `timeout`) rather than returning a pollable
+        Future - meant for app shutdown, where there's no main loop left
+        running to poll it."""
+        state = self.get_connection_state()
+        if not state.connected or not state.mac:
+            return
+        print(f"[bluetooth] disconnecting {state.mac} for shutdown")
+        future = self.request_disconnect(state.mac)
+        try:
+            future.result(timeout=timeout + 2.0)
+        except Exception as e:
+            print(f"[bluetooth] disconnect_all failed: {e!r}")
+
     async def _disconnect_async(self, mac, result):
         try:
             device = await self._proxy(_mac_to_path(mac), "org.bluez.Device1")

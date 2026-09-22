@@ -1,0 +1,14 @@
+[Unit]
+Description=Sleepcast audio player
+After=pipewire.service wireplumber.service bluetooth.target
+Wants=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/sleepcast
+ExecStart=%h/sleepcast/.venv/bin/python3 %h/sleepcast/src/main.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

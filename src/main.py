@@ -514,6 +514,7 @@ class SleepcastApp:
         """Clean up resources."""
         print("Cleaning up...")
         self._stop_playback()
+        self.bluetooth_manager.disconnect_all()
         self.bluetooth_manager.stop()
         self.display.clear()
         self.display.close()
