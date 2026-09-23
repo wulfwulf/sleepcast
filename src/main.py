@@ -2,6 +2,7 @@
 Main Sleepcast application - File Browser and Playback Menu.
 """
 
+import subprocess
 import time
 from pathlib import Path
 from enum import Enum
@@ -388,6 +389,27 @@ class SleepcastApp:
             ])
             self.needs_redraw = True
 
+    @staticmethod
+    def _set_wifi_blocked(blocked):
+        """
+        Block or unblock the WiFi radio via rfkill.
+
+        The Pi's onboard WiFi and Bluetooth share a single radio chip, and
+        WiFi traffic (even just idle beacon/keepalive frames) can steal
+        enough airtime from an active A2DP stream to cause audible stutter.
+        WiFi isn't needed during playback, so it's turned off for the
+        duration - this doesn't touch Bluetooth, which is a separate rfkill
+        device. Best-effort: playback shouldn't fail just because rfkill
+        isn't available or permitted.
+        """
+        try:
+            subprocess.run(
+                ["rfkill", "block" if blocked else "unblock", "wifi"],
+                check=False, capture_output=True,
+            )
+        except Exception as e:
+            print(f"rfkill {'block' if blocked else 'unblock'} wifi failed: {e}")
+
     def _start_playback(self, file_path):
         """Start playback of a file."""
         try:
@@ -395,11 +417,13 @@ class SleepcastApp:
             self.state = MenuState.PLAYBACK
             self.last_playback_update = time.time()
             self.needs_redraw = True
+            self._set_wifi_blocked(True)
         except Exception as e:
             print(f"Error loading file: {e}")
-    
+
     def _stop_playback(self):
         """Stop playback and clean up."""
+        self._set_wifi_blocked(False)
         try:
             self.player.pause()
             self.player.stop()
