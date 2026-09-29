@@ -568,7 +568,18 @@ class BluetoothManager:
             log.info(f"connected {mac}")
             result.set_result(OperationResult(True, "Connected"))
         except asyncio.TimeoutError:
-            log.warning(f"connect to {mac} timed out")
+            # Abandoning our local await isn't enough - BlueZ keeps paging the
+            # device, and every new connect is rejected with InProgress
+            # "br-connection-busy" until it gives up on its own (seen on
+            # hardware right after the startup auto-reconnect timed out).
+            # Device1.Disconnect() is BlueZ's documented way to cancel a
+            # pending connect, same idea as CancelPairing() for Pair().
+            log.warning(f"connect to {mac} timed out, cancelling the pending attempt")
+            try:
+                device = await self._proxy(_mac_to_path(mac), "org.bluez.Device1")
+                await asyncio.wait_for(device.call_disconnect(), timeout=SHORT_OP_TIMEOUT)
+            except Exception as cancel_err:
+                log.warning(f"cancelling connect to {mac} failed: {cancel_err!r}")
             result.set_result(OperationResult(False, "Not in range", "page_timeout"))
         except DBusError as e:
             kind = _classify_error(e)

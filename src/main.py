@@ -565,7 +565,7 @@ class SleepcastApp:
         except KeyboardInterrupt:
             log.info("Shutdown requested...")
         except SystemExit:
-            log.info("Shutdown requested (SIGTERM)...")
+            log.info("Shutdown requested (SIGTERM/SIGHUP)...")
         
         finally:
             self.cleanup()
@@ -610,6 +610,15 @@ def main():
     def on_sigterm(signum, frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, on_sigterm)
+
+    # SIGHUP is what kills the app when it was started from an SSH session
+    # and that session drops (laptop sleeps, WiFi hiccup). Its default
+    # action also skips cleanup and logging, so it looked like a silent
+    # crash on hardware - log it explicitly before exiting the same way.
+    def on_sighup(signum, frame):
+        log.warning("SIGHUP received (controlling terminal closed?) - exiting")
+        raise SystemExit(0)
+    signal.signal(signal.SIGHUP, on_sighup)
 
     app = SleepcastApp(music_directory=args.music_dir)
     app.run()
