@@ -57,8 +57,6 @@ See [bluetooth-airpods-integration.md](bluetooth-airpods-integration.md) for the
 
 During playback, the app blocks the WiFi radio via `rfkill` — WiFi and Bluetooth share a single radio chip on this hardware, and active WiFi traffic causes audible stutter in the Bluetooth audio stream. It's unblocked again as soon as playback stops. Ethernet (wired or USB gadget) is unaffected either way.
 
-> **Currently disabled** for battery testing (`BLOCK_WIFI_DURING_PLAYBACK` in `src/main.py`), so the Pi can be monitored over WiFi.
-
 The standalone `rfkill` command normally needs root, and the app runs as a regular user, so add a udev rule granting access:
 
 ```bash
@@ -131,23 +129,6 @@ journalctl --user -u sleepcast.service -f   # live logs
 
 After deploying new code or a fresh library sync, restart it with `systemctl --user restart sleepcast.service`.
 
-## Logs and troubleshooting
-
-The app writes timestamped logs to `~/sleepcast/logs/`:
-
-- `sleepcast.log` (rotated at 5 MB, 5 old files kept): everything the app logs, plus:
-  - a `health:` line every 30 s (app state, Bluetooth connection, Pi under-voltage/throttle flags, CPU temp, load, memory, WiFi state)
-  - every BlueZ signal for the connected device (connects/drops, disconnect reason where BlueZ reports one, A2DP transport state)
-  - mpv's own warnings and errors
-  - a stack dump of every thread if the main loop stops responding for 5 s
-- `crash.log`: native crash dumps (e.g. a segfault inside libmpv)
-
-```bash
-tail -f ~/sleepcast/logs/sleepcast.log
-```
-
-To hand a test run over for troubleshooting, run `scripts/collect_logs.sh` on the Pi. It bundles the app logs, the relevant system journals (bluetoothd, PipeWire/WirePlumber, kernel) and any battery logger CSVs into one `~/sleepcast-debug-<timestamp>.tar.gz`. For logs from before a reboot (e.g. after the battery ran flat) to survive, the system journal must be persistent: `sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald`.
-
 ## Using it
 
 ### Main menu
@@ -185,7 +166,7 @@ Once a file is selected, the playback screen shows the title, elapsed/total time
 ```
 src/            Application code (see docstrings in each file)
 assets/         Fonts used by the UI
-scripts/        Deployment/debug helpers (sync_library.sh, collect_logs.sh)
+scripts/        Deployment helpers (sync_library.sh)
 Sleep-cast.md   Living design doc: full feature spec, rationale, open items
 bluetooth-airpods-integration.md   Hardware-verified BlueZ/PipeWire/AirPods findings
 sleepcast.service   systemd user unit (see "Running it" above)

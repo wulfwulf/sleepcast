@@ -3,7 +3,6 @@ Input handling for buttons on GamePi13.
 Supports both hardware (gpiozero) and simulated input for testing.
 """
 
-import logging
 from dataclasses import dataclass
 from enum import Enum
 
@@ -12,8 +11,6 @@ try:
     GPIO_AVAILABLE = True
 except ImportError:
     GPIO_AVAILABLE = False
-
-log = logging.getLogger("input")
 
 
 class ButtonAction(Enum):
@@ -60,7 +57,7 @@ class GamePi13InputHandler:
     def _setup_buttons(self):
         """Initialize GPIO buttons."""
         if not GPIO_AVAILABLE:
-            log.info("GPIO not available, running in simulated mode")
+            print("GPIO not available, running in simulated mode")
             return
         
         try:
@@ -86,8 +83,8 @@ class GamePi13InputHandler:
             self.buttons["CANCEL"].when_pressed = lambda: self._button_pressed(ButtonAction.CANCEL)
 
         except Exception as e:
-            log.warning(f"Could not initialize GPIO buttons: {e}")
-            log.info("Running in simulated mode")
+            print(f"Warning: Could not initialize GPIO buttons: {e}")
+            print("Running in simulated mode")
     
     def _button_pressed(self, action: ButtonAction):
         """Internal callback when a button is pressed."""

@@ -26,13 +26,12 @@ the full hardware-verified writeup):
 
 import asyncio
 import json
-import logging
 import threading
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
-from dbus_fast import BusType, Message, MessageType, Variant, unpack_variants
+from dbus_fast import BusType, Variant
 from dbus_fast.aio import MessageBus
 from dbus_fast.errors import DBusError, InterfaceNotFoundError
 from dbus_fast.service import ServiceInterface, method
@@ -40,8 +39,6 @@ from dbus_fast.service import ServiceInterface, method
 BLUEZ_SERVICE = "org.bluez"
 ADAPTER_PATH = "/org/bluez/hci0"
 AGENT_PATH = "/org/sleepcast/agent"
-
-log = logging.getLogger("bluetooth")
 
 # A2DP Sink service class UUID. The AirPods are the sink and the Pi is the
 # source, so this is the profile the Pi connects *to* on the AirPods' side.
@@ -56,11 +53,6 @@ SHORT_OP_TIMEOUT = 5.0  # seconds - disconnect/unpair are local/fast, no need fo
 # succeed on a same-session retry a moment later with no other change.
 PAIR_RETRY_DELAY = 1.5   # seconds
 CONNECT_RETRY_DELAY = 1.5  # seconds
-
-# Properties that change constantly while a device is in range/advertising
-# and would drown out the signal log without saying anything about why a
-# connection dropped.
-_NOISY_PROPERTIES = {"RSSI", "TxPower", "ManufacturerData", "ServiceData", "AdvertisingFlags", "AdvertisingData"}
 
 _ERROR_MESSAGES = {
     "page_timeout": "Not in range",
@@ -190,7 +182,6 @@ class BluetoothManager:
         self._connection_state = ConnectionState()
         self._watched_macs = set()
         self._watch_handles = {}  # mac -> (Properties proxy interface, callback)
-        self._disconnect_requested = set()  # macs we're disconnecting on purpose, so the drop isn't logged as unexpected
 
     # -- lifecycle --------------------------------------------------
 
@@ -226,11 +217,9 @@ class BluetoothManager:
 
             props = await self._props(ADAPTER_PATH)
             await props.call_set("org.bluez.Adapter1", "Powered", Variant("b", True))
-            log.info("agent registered, adapter powered on")
-
-            await self._install_signal_logger()
+            print("[bluetooth] agent registered, adapter powered on")
         except Exception as e:
-            log.error(f"setup failed: {e!r}")
+            print(f"[bluetooth] setup failed: {e!r}")
         finally:
             self._ready.set()
 
@@ -242,63 +231,6 @@ class BluetoothManager:
         if self._bus:
             self._bus.disconnect()
         self._loop.stop()
-
-    # -- diagnostics ------------------------------------------------------
-
-    async def _install_signal_logger(self):
-        """Log every BlueZ signal about the adapter and the connected
-        device(s), for troubleshooting unexpected disconnects.
-
-        This catches more than the Connected watch in _watch_device: the
-        MediaTransport1 (the actual A2DP audio stream) appearing, changing
-        State and disappearing, and on newer BlueZ versions the Device1
-        `Disconnected` signal, whose reason (e.g. org.bluez.Reason.Timeout
-        vs .Remote vs .Local) says whether the link was lost over the air or
-        the AirPods chose to drop it.
-        """
-        rules = [
-            f"type='signal',sender='{BLUEZ_SERVICE}',path_namespace='{ADAPTER_PATH}'",
-            f"type='signal',sender='{BLUEZ_SERVICE}',interface='org.freedesktop.DBus.ObjectManager'",
-        ]
-        for rule in rules:
-            await self._bus.call(Message(
-                destination="org.freedesktop.DBus",
-                path="/org/freedesktop/DBus",
-                interface="org.freedesktop.DBus",
-                member="AddMatch",
-                signature="s",
-                body=[rule],
-            ))
-        self._bus.add_message_handler(self._log_bluez_signal)
-
-    def _log_bluez_signal(self, msg):
-        # Runs on the event loop thread for every incoming message; must
-        # return None so the message still reaches its normal handlers.
-        if msg.message_type != MessageType.SIGNAL:
-            return None
-        if msg.interface == "org.freedesktop.DBus.ObjectManager":
-            target = msg.body[0] if msg.body else ""
-        else:
-            target = msg.path or ""
-        # Only the adapter itself and devices we've connected to this run -
-        # every nearby device during discovery would flood the log otherwise.
-        watched = [_mac_to_path(mac) for mac in self._watched_macs]
-        if target != ADAPTER_PATH and not any(target.startswith(p) for p in watched):
-            return None
-
-        if msg.member == "PropertiesChanged":
-            interface, changed, invalidated = msg.body
-            changed = {k: v for k, v in unpack_variants(changed).items() if k not in _NOISY_PROPERTIES}
-            if not changed and not invalidated:
-                return None
-            detail = f"{interface} {changed}" + (f" invalidated={invalidated}" if invalidated else "")
-        elif msg.member == "InterfacesAdded":
-            detail = str(list(msg.body[1].keys()))
-        else:
-            detail = str(unpack_variants(msg.body))
-        short_path = target.removeprefix(ADAPTER_PATH) or "adapter"
-        log.info(f"signal {short_path} {msg.member} {detail}")
-        return None
 
     # -- D-Bus helpers ------------------------------------------------
 
@@ -341,9 +273,9 @@ class BluetoothManager:
             with self._devices_lock:
                 self._discovered = {}
             self._discover_task = self._loop.create_task(self._poll_discovered())
-            log.info("Adapter1.StartDiscovery()")
+            print("[bluetooth] Adapter1.StartDiscovery()")
         except DBusError as e:
-            log.warning(f"start_discovery failed: {e.type}: {e.text}")
+            print(f"[bluetooth] start_discovery failed: {e.type}: {e.text}")
 
     async def _stop_discovery_async(self):
         if not self._discovering:
@@ -355,9 +287,9 @@ class BluetoothManager:
         try:
             adapter = await self._proxy(ADAPTER_PATH, "org.bluez.Adapter1")
             await adapter.call_stop_discovery()
-            log.info("Adapter1.StopDiscovery()")
+            print("[bluetooth] Adapter1.StopDiscovery()")
         except DBusError as e:
-            log.warning(f"stop_discovery failed (adapter may already be idle): {e.type}: {e.text}")
+            print(f"[bluetooth] stop_discovery failed (adapter may already be idle): {e.type}: {e.text}")
         with self._devices_lock:
             self._discovered = {}
 
@@ -394,7 +326,7 @@ class BluetoothManager:
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            log.warning(f"discovery poll failed: {e!r}")
+            print(f"[bluetooth] discovery poll failed: {e!r}")
 
     # -- known/paired devices (Connect to Known Device) ------------------
 
@@ -409,7 +341,7 @@ class BluetoothManager:
         try:
             return future.result(timeout=5.0)
         except Exception as e:
-            log.warning(f"get_known_devices failed: {e!r}")
+            print(f"[bluetooth] get_known_devices failed: {e!r}")
             return []
 
     async def _get_known_devices_async(self):
@@ -459,7 +391,7 @@ class BluetoothManager:
         # Device" still scans continuously the rest of the time.
         was_discovering = self._discovering
         if was_discovering:
-            log.info(f"pausing discovery to pair {mac}")
+            print(f"[bluetooth] pausing discovery to pair {mac}")
             await self._stop_discovery_async()
 
         outcome = None  # OperationResult once decided; staying None means "retry"
@@ -476,15 +408,15 @@ class BluetoothManager:
                 pass
 
             if already_paired:
-                log.info(f"{mac} already paired, skipping Pair()")
+                print(f"[bluetooth] {mac} already paired, skipping Pair()")
             else:
-                log.info(f"Device1.Pair() {mac}")
+                print(f"[bluetooth] Device1.Pair() {mac}")
                 await asyncio.wait_for(device.call_pair(), timeout=CONNECT_TIMEOUT)
 
             # Must be re-applied every time, including right after pairing -
             # see the module docstring / integration doc 3.2.
             await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
-            log.info(f"paired and trusted {mac}")
+            print(f"[bluetooth] paired and trusted {mac}")
             outcome = OperationResult(True, "Paired")
         except asyncio.TimeoutError:
             # Abandoning our local await isn't enough - BlueZ's own pairing
@@ -493,17 +425,17 @@ class BluetoothManager:
             # "InProgress" error until it eventually clears itself out. This
             # is the same InProgress cascade seen during earlier debugging
             # of this feature (see project memory).
-            log.warning(f"Pair() timed out on {mac}, cancelling")
+            print(f"[bluetooth] Pair() timed out on {mac}, cancelling")
             try:
                 device = await self._proxy(_mac_to_path(mac), "org.bluez.Device1")
                 await device.call_cancel_pairing()
             except DBusError as cancel_err:
-                log.warning(f"CancelPairing() failed: {cancel_err.type}: {cancel_err.text}")
+                print(f"[bluetooth] CancelPairing() failed: {cancel_err.type}: {cancel_err.text}")
             if _retried:
                 outcome = OperationResult(False, "Not in range", "page_timeout")
         except DBusError as e:
             kind = _classify_error(e)
-            log.warning(f"pair failed on {mac}: {e.type}: {e.text} (classified as {kind})")
+            print(f"[bluetooth] pair failed on {mac}: {e.type}: {e.text} (classified as {kind})")
             # Everything except a genuinely unreachable device or a broken
             # environment gets one retry - hardware testing showed
             # AuthenticationTimeout/AuthenticationCanceled during Pair() are
@@ -513,17 +445,17 @@ class BluetoothManager:
             if kind in ("page_timeout", "profile_unavailable") or _retried:
                 outcome = OperationResult(False, _ERROR_MESSAGES[kind], kind)
         except Exception as e:
-            log.warning(f"pair failed: {e!r}")
+            print(f"[bluetooth] pair failed: {e!r}")
             outcome = OperationResult(False, "Failed", "unknown")
         finally:
             if was_discovering:
-                log.info(f"resuming discovery after pairing {mac}")
+                print(f"[bluetooth] resuming discovery after pairing {mac}")
                 await self._start_discovery_async()
 
         if outcome is not None:
             result.set_result(outcome)
         else:
-            log.info(f"retrying pair with {mac} after {PAIR_RETRY_DELAY}s")
+            print(f"[bluetooth] retrying pair with {mac} after {PAIR_RETRY_DELAY}s")
             await asyncio.sleep(PAIR_RETRY_DELAY)
             await self._pair_async(mac, result, _retried=True)
 
@@ -557,40 +489,28 @@ class BluetoothManager:
             # Profile-scoped connect avoids a known BlueZ issue where
             # simultaneous multi-profile connects can collide and both get
             # refused (integration doc, section 4).
-            log.info(f"Device1.ConnectProfile(a2dp-sink) {mac}")
+            print(f"[bluetooth] Device1.ConnectProfile(a2dp-sink) {mac}")
             await asyncio.wait_for(device.call_connect_profile(A2DP_SINK_UUID), timeout=timeout)
 
             name = await props.call_get("org.bluez.Device1", "Name")
             self._set_connection_state(mac, name.value, True)
-            self._disconnect_requested.discard(mac)  # in case an earlier Disconnect() failed and never cleared it
             self._save_last_connected(mac)
             await self._watch_device(mac)
-            log.info(f"connected {mac}")
+            print(f"[bluetooth] connected {mac}")
             result.set_result(OperationResult(True, "Connected"))
         except asyncio.TimeoutError:
-            # Abandoning our local await isn't enough - BlueZ keeps paging the
-            # device, and every new connect is rejected with InProgress
-            # "br-connection-busy" until it gives up on its own (seen on
-            # hardware right after the startup auto-reconnect timed out).
-            # Device1.Disconnect() is BlueZ's documented way to cancel a
-            # pending connect, same idea as CancelPairing() for Pair().
-            log.warning(f"connect to {mac} timed out, cancelling the pending attempt")
-            try:
-                device = await self._proxy(_mac_to_path(mac), "org.bluez.Device1")
-                await asyncio.wait_for(device.call_disconnect(), timeout=SHORT_OP_TIMEOUT)
-            except Exception as cancel_err:
-                log.warning(f"cancelling connect to {mac} failed: {cancel_err!r}")
+            print(f"[bluetooth] connect to {mac} timed out")
             result.set_result(OperationResult(False, "Not in range", "page_timeout"))
         except DBusError as e:
             kind = _classify_error(e)
-            log.warning(f"connect failed on {mac}: {e.type}: {e.text} (classified as {kind})")
+            print(f"[bluetooth] connect failed on {mac}: {e.type}: {e.text} (classified as {kind})")
             # Auth stalls (stale Trusted, 3.2) and other transient failures
             # both get one retry after a short backoff - hardware testing
             # showed "br-connection-create-socket" right after a disconnect,
             # presumably the previous transport's socket not fully torn
             # down yet, which a brief pause and retry resolved.
             if kind not in ("page_timeout", "profile_unavailable") and not _retried:
-                log.info(f"retrying connect to {mac} after {kind} ({CONNECT_RETRY_DELAY}s backoff)")
+                print(f"[bluetooth] retrying connect to {mac} after {kind} ({CONNECT_RETRY_DELAY}s backoff)")
                 await asyncio.sleep(CONNECT_RETRY_DELAY)
                 await self._connect_async(mac, timeout, result, _retried=True)
                 return
@@ -602,11 +522,11 @@ class BluetoothManager:
             # app's own unpair flow (which clears it). Retrying won't help
             # since the object genuinely isn't there; clear the stale state
             # so this doesn't get retried on every future startup too.
-            log.warning(f"connect failed: {mac} has no Device1 object (not paired/unknown to BlueZ)")
+            print(f"[bluetooth] connect failed: {mac} has no Device1 object (not paired/unknown to BlueZ)")
             self._clear_last_connected_if_matches(mac)
             result.set_result(OperationResult(False, "Not paired", "not_found"))
         except Exception as e:
-            log.warning(f"connect failed: {e!r}")
+            print(f"[bluetooth] connect failed: {e!r}")
             result.set_result(OperationResult(False, "Connection failed", "unknown"))
 
     def request_disconnect(self, mac):
@@ -626,31 +546,30 @@ class BluetoothManager:
         state = self.get_connection_state()
         if not state.connected or not state.mac:
             return
-        log.info(f"disconnecting {state.mac} for shutdown")
+        print(f"[bluetooth] disconnecting {state.mac} for shutdown")
         future = self.request_disconnect(state.mac)
         try:
             future.result(timeout=timeout + 2.0)
         except Exception as e:
-            log.warning(f"disconnect_all failed: {e!r}")
+            print(f"[bluetooth] disconnect_all failed: {e!r}")
 
     async def _disconnect_async(self, mac, result):
         try:
             device = await self._proxy(_mac_to_path(mac), "org.bluez.Device1")
-            log.info(f"Device1.Disconnect() {mac}")
-            self._disconnect_requested.add(mac)
+            print(f"[bluetooth] Device1.Disconnect() {mac}")
             await asyncio.wait_for(device.call_disconnect(), timeout=SHORT_OP_TIMEOUT)
             self._set_connection_state(mac, None, False)
-            log.info(f"disconnected {mac}")
+            print(f"[bluetooth] disconnected {mac}")
             result.set_result(OperationResult(True, "Disconnected"))
         except asyncio.TimeoutError:
-            log.warning(f"disconnect from {mac} timed out")
+            print(f"[bluetooth] disconnect from {mac} timed out")
             result.set_result(OperationResult(False, "Disconnect failed", "unknown"))
         except DBusError as e:
             kind = _classify_error(e)
-            log.warning(f"disconnect failed on {mac}: {e.type}: {e.text} (classified as {kind})")
+            print(f"[bluetooth] disconnect failed on {mac}: {e.type}: {e.text} (classified as {kind})")
             result.set_result(OperationResult(False, "Disconnect failed", kind))
         except Exception as e:
-            log.warning(f"disconnect failed: {e!r}")
+            print(f"[bluetooth] disconnect failed: {e!r}")
             result.set_result(OperationResult(False, "Disconnect failed", "unknown"))
 
     def request_unpair(self, mac):
@@ -670,24 +589,24 @@ class BluetoothManager:
             # RemoveDevice deletes the Device1 object entirely (bond, trust,
             # cached services) - this IS the unpair operation in BlueZ,
             # there's no separate "just clear Paired" call.
-            log.info(f"Adapter1.RemoveDevice() {mac}")
+            print(f"[bluetooth] Adapter1.RemoveDevice() {mac}")
             await asyncio.wait_for(adapter.call_remove_device(_mac_to_path(mac)), timeout=SHORT_OP_TIMEOUT)
             self._unwatch_device(mac)
             with self._connection_lock:
                 if self._connection_state.mac == mac:
                     self._connection_state = ConnectionState()
             self._clear_last_connected_if_matches(mac)
-            log.info(f"unpaired {mac}")
+            print(f"[bluetooth] unpaired {mac}")
             result.set_result(OperationResult(True, "Unpaired"))
         except asyncio.TimeoutError:
-            log.warning(f"unpair of {mac} timed out")
+            print(f"[bluetooth] unpair of {mac} timed out")
             result.set_result(OperationResult(False, "Unpair failed", "unknown"))
         except DBusError as e:
             kind = _classify_error(e)
-            log.warning(f"unpair failed on {mac}: {e.type}: {e.text} (classified as {kind})")
+            print(f"[bluetooth] unpair failed on {mac}: {e.type}: {e.text} (classified as {kind})")
             result.set_result(OperationResult(False, "Unpair failed", kind))
         except Exception as e:
-            log.warning(f"unpair failed: {e!r}")
+            print(f"[bluetooth] unpair failed: {e!r}")
             result.set_result(OperationResult(False, "Unpair failed", "unknown"))
 
     # -- connection state / spontaneous reconnect tracking ----------------
@@ -717,14 +636,6 @@ class BluetoothManager:
             connected = changed["Connected"].value
             with self._connection_lock:
                 name = self._connection_state.name if self._connection_state.mac == mac else None
-                was_connected = self._connection_state.connected
-            if connected:
-                log.info(f"{mac} ({name}) Connected -> true")
-            elif mac in self._disconnect_requested:
-                self._disconnect_requested.discard(mac)
-                log.info(f"{mac} ({name}) Connected -> false (requested)")
-            elif was_connected:
-                log.warning(f"{mac} ({name}) Connected -> false (UNEXPECTED - link dropped)")
             self._set_connection_state(mac, name, connected)
             if connected:
                 self._save_last_connected(mac)
@@ -754,7 +665,7 @@ class BluetoothManager:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             self.state_file.write_text(json.dumps({"last_connected_mac": mac}))
         except OSError as e:
-            log.warning(f"failed to save state: {e!r}")
+            print(f"[bluetooth] failed to save state: {e!r}")
 
     def _load_last_connected(self):
         try:

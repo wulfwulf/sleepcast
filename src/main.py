@@ -2,23 +2,18 @@
 Main Sleepcast application - File Browser and Playback Menu.
 """
 
-import logging
-import signal
 import subprocess
 import time
 from pathlib import Path
 from enum import Enum
 
 from bluetooth_manager import BluetoothManager
-from diagnostics import Diagnostics, setup_logging
 from display import Display
 from file_browser import FileBrowser
 from menu_renderer import FileBrowserUI, PlaybackUI, SimpleMenuUI, StatusPopupUI, ToastUI
 from input_handler import GamePi13InputHandler, ButtonAction
 from player import AudioPlayer
 from simple_menu import SimpleMenu, MenuOption
-
-log = logging.getLogger("app")
 
 
 class MenuState(Enum):
@@ -38,12 +33,6 @@ class SleepcastApp:
     BT_CHECK_INTERVAL = 0.1        # seconds between Bluetooth state polls
     BT_POPUP_CLOSE_DELAY = 1.5     # seconds a pair/connect result stays up before auto-closing
     BT_TOAST_DURATION = 2.5        # seconds the auto-reconnect result toast stays up
-
-    # TEMPORARY (battery testing): WiFi stays on during playback so the Pi
-    # can be monitored over SSH while running on battery. Set back to True
-    # once testing is done - see _set_wifi_blocked() for why it's off in
-    # normal use.
-    BLOCK_WIFI_DURING_PLAYBACK = False
 
     def __init__(self, music_directory=None):
         """
@@ -108,10 +97,6 @@ class SleepcastApp:
 
         # Setup input callbacks
         self._setup_input_handlers()
-
-        # Stall watchdog + periodic health line (see diagnostics.py)
-        self.diagnostics = Diagnostics(status_fn=self._diagnostic_status)
-        self.diagnostics.start()
     
     def _setup_input_handlers(self):
         """Register callbacks for button actions."""
@@ -125,11 +110,11 @@ class SleepcastApp:
     def _on_up(self):
         """Handle up button press."""
         if self.state == MenuState.MAIN_MENU:
-            log.info("UP pressed")
+            print("UP pressed")
             self.main_menu.move_up()
             self.needs_redraw = True
         elif self.state == MenuState.BLUETOOTH:
-            log.info("UP pressed")
+            print("UP pressed")
             self.bluetooth_menu.move_up()
             self.needs_redraw = True
         elif self.state == MenuState.BLUETOOTH_PAIR:
@@ -141,11 +126,11 @@ class SleepcastApp:
                 self.bluetooth_known_menu.move_up()
                 self.needs_redraw = True
         elif self.state == MenuState.FILE_BROWSER:
-            log.info("UP pressed")
+            print("UP pressed")
             self.browser.move_up()
             self.needs_redraw = True
         elif self.state == MenuState.PLAYBACK:
-            log.info("UP pressed - Volume up")
+            print("UP pressed - Volume up")
             current_volume = self.player.get_volume()
             self.player.set_volume(current_volume + 10)
             self.volume_adjustment_time = time.time()
@@ -154,11 +139,11 @@ class SleepcastApp:
     def _on_down(self):
         """Handle down button press."""
         if self.state == MenuState.MAIN_MENU:
-            log.info("DOWN pressed")
+            print("DOWN pressed")
             self.main_menu.move_down()
             self.needs_redraw = True
         elif self.state == MenuState.BLUETOOTH:
-            log.info("DOWN pressed")
+            print("DOWN pressed")
             self.bluetooth_menu.move_down()
             self.needs_redraw = True
         elif self.state == MenuState.BLUETOOTH_PAIR:
@@ -170,11 +155,11 @@ class SleepcastApp:
                 self.bluetooth_known_menu.move_down()
                 self.needs_redraw = True
         elif self.state == MenuState.FILE_BROWSER:
-            log.info("DOWN pressed")
+            print("DOWN pressed")
             self.browser.move_down()
             self.needs_redraw = True
         elif self.state == MenuState.PLAYBACK:
-            log.info("DOWN pressed - Volume down")
+            print("DOWN pressed - Volume down")
             current_volume = self.player.get_volume()
             self.player.set_volume(current_volume - 10)
             self.volume_adjustment_time = time.time()
@@ -183,14 +168,14 @@ class SleepcastApp:
     def _on_left(self):
         """Handle left button press."""
         if self.state == MenuState.PLAYBACK:
-            log.info("LEFT pressed - Skip backward")
+            print("LEFT pressed - Skip backward")
             self.player.skip_backward()
             self.needs_redraw = True
     
     def _on_right(self):
         """Handle right button press."""
         if self.state == MenuState.PLAYBACK:
-            log.info("RIGHT pressed - Skip forward")
+            print("RIGHT pressed - Skip forward")
             self.player.skip_forward()
             self.needs_redraw = True
     
@@ -199,7 +184,7 @@ class SleepcastApp:
         if self.state == MenuState.MAIN_MENU:
             option = self.main_menu.get_selected()
             if option:
-                log.info(f"Selected: {option.label}")
+                print(f"Selected: {option.label}")
                 if option.value == "files":
                     self.state = MenuState.FILE_BROWSER
                 elif option.value == "bluetooth":
@@ -229,48 +214,48 @@ class SleepcastApp:
         elif self.state == MenuState.FILE_BROWSER:
             item = self.browser.select()
             if item:
-                log.info(f"Selected: {item.name}")
+                print(f"Selected: {item.name}")
                 if item.is_folder:
-                    log.info(f"Entering folder: {item.path}")
+                    print(f"Entering folder: {item.path}")
                 else:
-                    log.info(f"Starting playback: {item.path}")
+                    print(f"Starting playback: {item.path}")
                     self._start_playback(item.path)
             self.needs_redraw = True
         elif self.state == MenuState.PLAYBACK:
-            log.info("CONFIRM pressed - Toggle play/pause")
+            print("CONFIRM pressed - Toggle play/pause")
             self.player.toggle_pause()
             self.needs_redraw = True
     
     def _on_cancel(self):
         """Handle cancel/back button press."""
         if self.state == MenuState.MAIN_MENU:
-            log.info("CANCEL pressed - Exiting")
+            print("CANCEL pressed - Exiting")
             self.running = False
         elif self.state == MenuState.BLUETOOTH:
-            log.info("CANCEL pressed - Returning to main menu")
+            print("CANCEL pressed - Returning to main menu")
             self.state = MenuState.MAIN_MENU
             self.needs_redraw = True
         elif self.state == MenuState.BLUETOOTH_PAIR:
             if self.bt_popup is None:
-                log.info("CANCEL pressed - Returning to Bluetooth menu")
+                print("CANCEL pressed - Returning to Bluetooth menu")
                 self.bluetooth_manager.stop_discovery()
                 self.state = MenuState.BLUETOOTH
                 self.needs_redraw = True
         elif self.state == MenuState.BLUETOOTH_KNOWN:
             if self.bt_popup is None:
-                log.info("CANCEL pressed - Returning to Bluetooth menu")
+                print("CANCEL pressed - Returning to Bluetooth menu")
                 self.state = MenuState.BLUETOOTH
                 self.needs_redraw = True
         elif self.state == MenuState.FILE_BROWSER:
-            log.info("CANCEL pressed")
+            print("CANCEL pressed")
             if self.browser.back():
-                log.info("Going back...")
+                print("Going back...")
             else:
-                log.info("At root directory, returning to main menu...")
+                print("At root directory, returning to main menu...")
                 self.state = MenuState.MAIN_MENU
             self.needs_redraw = True
         elif self.state == MenuState.PLAYBACK:
-            log.info("CANCEL pressed - Exiting playback")
+            print("CANCEL pressed - Exiting playback")
             self._stop_playback()
             self.state = MenuState.FILE_BROWSER
             self.needs_redraw = True
@@ -306,7 +291,7 @@ class SleepcastApp:
 
     def _enter_bluetooth_pair(self):
         """Enter the Pair New Device menu and start scanning."""
-        log.info("Selected: Pair New Device")
+        print("Selected: Pair New Device")
         self.bluetooth_pair_devices = {}
         self.bluetooth_pair_menu.set_options([])
         self.bluetooth_manager.start_discovery()
@@ -315,7 +300,7 @@ class SleepcastApp:
 
     def _enter_bluetooth_known(self):
         """Enter the Connect to Known Device menu, listing paired devices."""
-        log.info("Selected: Connect to Known Device")
+        print("Selected: Connect to Known Device")
         self._refresh_known_devices()
         self.state = MenuState.BLUETOOTH_KNOWN
         self.needs_redraw = True
@@ -339,7 +324,7 @@ class SleepcastApp:
             mac: target device's MAC address
             name: target device's display name, for the popup text
         """
-        log.info(f"Selected: {name} ({mode})")
+        print(f"Selected: {name} ({mode})")
         if mode == "pair":
             operation = self.bluetooth_manager.request_pair(mac)
             message = f"Pairing with {name}..."
@@ -404,21 +389,8 @@ class SleepcastApp:
             ])
             self.needs_redraw = True
 
-    def _diagnostic_status(self):
-        """App state for the diagnostics health line. Runs on the
-        diagnostics thread, so it only reads plain attributes - no calls
-        into mpv or D-Bus that could block."""
-        bt = self.bluetooth_manager.get_connection_state()
-        status = {
-            "state": self.state.value,
-            "bt": f"connected({bt.name or bt.mac})" if bt.connected else "disconnected",
-        }
-        if self.state == MenuState.PLAYBACK:
-            status["paused"] = self.player.is_paused
-            status["file"] = self.player.current_file.name if self.player.current_file else None
-        return status
-
-    def _set_wifi_blocked(self, blocked):
+    @staticmethod
+    def _set_wifi_blocked(blocked):
         """
         Block or unblock the WiFi radio via rfkill.
 
@@ -430,15 +402,13 @@ class SleepcastApp:
         device. Best-effort: playback shouldn't fail just because rfkill
         isn't available or permitted.
         """
-        if not self.BLOCK_WIFI_DURING_PLAYBACK:
-            return
         try:
             subprocess.run(
                 ["rfkill", "block" if blocked else "unblock", "wifi"],
                 check=False, capture_output=True,
             )
         except Exception as e:
-            log.warning(f"rfkill {'block' if blocked else 'unblock'} wifi failed: {e}")
+            print(f"rfkill {'block' if blocked else 'unblock'} wifi failed: {e}")
 
     def _start_playback(self, file_path):
         """Start playback of a file."""
@@ -449,7 +419,7 @@ class SleepcastApp:
             self.needs_redraw = True
             self._set_wifi_blocked(True)
         except Exception as e:
-            log.exception(f"Error loading file: {e}")
+            print(f"Error loading file: {e}")
 
     def _stop_playback(self):
         """Stop playback and clean up."""
@@ -457,10 +427,8 @@ class SleepcastApp:
         try:
             self.player.pause()
             self.player.stop()
-        except Exception as e:
-            # Expected when the player was already terminated (e.g. cleanup
-            # after playback had already been exited)
-            log.info(f"stop playback: {e!r}")
+        except:
+            pass
     
     def update(self):
         """Update display if needed."""
@@ -513,16 +481,15 @@ class SleepcastApp:
     
     def run(self):
         """Main application loop."""
-        log.info("Starting Sleepcast")
-        log.info(f"Music directory: {self.browser.root_path}")
+        print("Starting Sleepcast")
+        print(f"Music directory: {self.browser.root_path}")
+        print()
         
         try:
             # Initial render
             self.needs_redraw = True
             
             while self.running:
-                self.diagnostics.tick()
-
                 # Update display if needed
                 self.update()
                 
@@ -532,7 +499,6 @@ class SleepcastApp:
                     if current_time - self.last_playback_update >= 1.0:
                         # Check if playback finished and exit to file browser
                         if self.player.is_playback_finished():
-                            log.info("Playback finished")
                             self._stop_playback()
                             self.state = MenuState.FILE_BROWSER
                             self.needs_redraw = True
@@ -563,24 +529,21 @@ class SleepcastApp:
                 time.sleep(0.01)  # Small sleep to prevent CPU spinning
         
         except KeyboardInterrupt:
-            log.info("Shutdown requested...")
-        except SystemExit:
-            log.info("Shutdown requested (SIGTERM/SIGHUP)...")
+            print("\nShutdown requested...")
         
         finally:
             self.cleanup()
     
     def cleanup(self):
         """Clean up resources."""
-        log.info("Cleaning up...")
-        self.diagnostics.stop()
+        print("Cleaning up...")
         self._stop_playback()
         self.bluetooth_manager.disconnect_all()
         self.bluetooth_manager.stop()
         self.display.clear()
         self.display.close()
         self.input_handler.close()
-        log.info("Done!")
+        print("Done!")
 
 
 def main():
@@ -600,26 +563,7 @@ def main():
     )
     
     args = parser.parse_args()
-
-    setup_logging(project_root / "logs")
-
-    # systemd stops the service (and a system shutdown stops it) with
-    # SIGTERM, which by default kills Python without running `finally`
-    # blocks - turn it into SystemExit so run()'s cleanup still happens and
-    # the log shows a clean stop rather than just ending mid-stream.
-    def on_sigterm(signum, frame):
-        raise SystemExit(0)
-    signal.signal(signal.SIGTERM, on_sigterm)
-
-    # SIGHUP is what kills the app when it was started from an SSH session
-    # and that session drops (laptop sleeps, WiFi hiccup). Its default
-    # action also skips cleanup and logging, so it looked like a silent
-    # crash on hardware - log it explicitly before exiting the same way.
-    def on_sighup(signum, frame):
-        log.warning("SIGHUP received (controlling terminal closed?) - exiting")
-        raise SystemExit(0)
-    signal.signal(signal.SIGHUP, on_sighup)
-
+    
     app = SleepcastApp(music_directory=args.music_dir)
     app.run()
 
