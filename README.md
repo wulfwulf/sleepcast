@@ -143,11 +143,17 @@ Folders and other entries that lead to another menu — folders in the file brow
 
 If a selected item's name is too long to fit on screen, it scrolls automatically after a short pause; moving the selection resets it.
 
+### Battery
+
+Every menu shows a battery indicator in the top-right corner of the header (`[IIII]` with the percentage below it, one `I` per 25%), read from the Waveshare UPS HAT (C) over I2C (bus 1, address 0x43). This needs I2C enabled (`dtparam=i2c_arm=on` in `/boot/firmware/config.txt`) and the user in the `i2c` group; if the HAT can't be read, the indicator shows `--%` and nothing else changes.
+
+When the battery drops to 5% (and isn't charging), the app shows "Battery low", stops playback, disconnects Bluetooth, exits, and powers the Pi off via `sudo -n systemctl poweroff` — so the user running the service needs passwordless sudo. The same check runs at startup, so turning the Pi on with a flat battery shuts it down again within ~15 seconds unless the charger is connected. The percentage curve and threshold live in `src/battery.py`.
+
 ### Bluetooth
 
 From the Bluetooth menu:
 
-- **Pair New Device** scans continuously for nearby discoverable devices (a spinner in the header shows the scan is active) and lists them as they're found. Selecting one pairs (or unpairs, if already paired) it, with a progress popup.
+- **Pair New Device** scans continuously for nearby discoverable devices and lists them as they're found. Selecting one pairs (or unpairs, if already paired) it, with a progress popup.
 - **Connect to Known Device** lists devices already paired with the Pi. Selecting one connects (or disconnects, if already connected).
 
 Pairing/trust persists across reboots. On startup, the app automatically tries to reconnect to the last-connected device, showing a brief toast with the result.

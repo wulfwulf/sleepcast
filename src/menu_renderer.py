@@ -4,9 +4,32 @@ UI rendering for the file browser and playback menu.
 
 from PIL import Image, ImageDraw, ImageFont
 from pathlib import Path
+import math
 import time
 
 from scroll_text import ScrollState, draw_clipped_text, text_width, truncate_to_width, visible_window
+
+
+def _list_window_start(menu, selected_idx, item_count, max_visible):
+    """
+    First index of the visible slice of a list that's longer than the screen.
+
+    The window only moves when the selection would otherwise leave it: moving
+    down past the bottom row shifts it down by one, moving up past the top row
+    shifts it up by one, and moving within the visible rows leaves it alone
+    (wrapping from first to last item jumps it to the end, and vice versa).
+    The position is kept on the menu model (`menu.window_start`) so each list
+    remembers its own window independently.
+    """
+    start = menu.window_start
+    if selected_idx < start:
+        start = selected_idx
+    elif selected_idx >= start + max_visible:
+        start = selected_idx - max_visible + 1
+    # Clamp, e.g. when a Bluetooth device list shrinks during a scan
+    start = max(0, min(start, item_count - max_visible))
+    menu.window_start = start
+    return start
 
 
 class FileBrowserUI:
@@ -60,14 +83,15 @@ class FileBrowserUI:
         draw = ImageDraw.Draw(image)
 
         # Header with breadcrumb: left-aligned normally, but if it's too long to
-        # fit, anchored so the end of the path stays visible (start clips off-screen)
+        # fit, anchored so the end of the path stays visible (start clips off-screen).
+        # The space on the right is reserved for the battery indicator.
         breadcrumb = file_browser.get_breadcrumb()
         breadcrumb_width = self.font.getlength(breadcrumb)
-        available_width = self.WIDTH - 2 * self.PADDING
-        if breadcrumb_width <= available_width:
+        header_width = self.WIDTH - 2 * self.PADDING - BatteryIndicatorUI.RESERVED_WIDTH
+        if breadcrumb_width <= header_width:
             breadcrumb_x = self.PADDING
         else:
-            breadcrumb_x = self.WIDTH - self.PADDING - breadcrumb_width
+            breadcrumb_x = self.PADDING + header_width - breadcrumb_width
         draw.text((breadcrumb_x, self.PADDING), breadcrumb, fill=self.COLOR_TEXT, font=self.font)
 
         # Divider line
@@ -87,8 +111,8 @@ class FileBrowserUI:
             available_height = self.HEIGHT - y - self.PADDING
             max_visible = available_height // self.LINE_HEIGHT
 
-            # Adjust scroll to keep selected item in view
-            scroll_start = max(0, selected_idx - max_visible + 1)
+            # Only scroll the list when the selection leaves the visible window
+            scroll_start = _list_window_start(file_browser, selected_idx, len(items), max_visible)
 
             for i, item in enumerate(items[scroll_start:scroll_start + max_visible]):
                 actual_idx = scroll_start + i
@@ -125,10 +149,6 @@ class SimpleMenuUI:
     COLOR_HIGHLIGHT_TEXT = "#2D132B"
     COLOR_DIVIDER = "#7F1437"
 
-    # Discovery spinner (top-right of header)
-    SPINNER_FRAMES = ["|", "/", "-", "\\"]
-    SPINNER_INTERVAL = 0.15  # seconds per frame
-
     def __init__(self):
         # Load JetBrains Mono font
         font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
@@ -150,15 +170,13 @@ class SimpleMenuUI:
         # Pair New Device) vs. leaf entries (e.g. a specific device).
         return f"› {option.label}" if option.is_folder else option.label
 
-    def render(self, title, menu, spinning=False, empty_text="(no options)"):
+    def render(self, title, menu, empty_text="(no options)"):
         """
         Render a menu's current state to an image.
 
         Args:
             title: Header text to display
             menu: SimpleMenu instance
-            spinning: Whether to show a small activity spinner top-right of the header
-                (e.g. while a Bluetooth scan is running)
             empty_text: Text to show when the menu has no options
 
         Returns:
@@ -167,15 +185,10 @@ class SimpleMenuUI:
         image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
         draw = ImageDraw.Draw(image)
 
-        # Header
-        draw.text((self.PADDING, self.PADDING), title, fill=self.COLOR_TEXT, font=self.font)
-
-        if spinning:
-            frame_idx = int(time.time() / self.SPINNER_INTERVAL) % len(self.SPINNER_FRAMES)
-            spinner_text = self.SPINNER_FRAMES[frame_idx]
-            spinner_width = self.font.getlength(spinner_text)
-            draw.text((self.WIDTH - self.PADDING - spinner_width, self.PADDING), spinner_text,
-                       fill=self.COLOR_TEXT, font=self.font)
+        # Header, leaving room on the right for the battery indicator
+        header_width = self.WIDTH - 2 * self.PADDING - BatteryIndicatorUI.RESERVED_WIDTH
+        header_text = truncate_to_width(title, self.char_width, header_width)
+        draw.text((self.PADDING, self.PADDING), header_text, fill=self.COLOR_TEXT, font=self.font)
 
         # Divider line
         y = self.PADDING + self.LINE_HEIGHT + 2
@@ -190,7 +203,11 @@ class SimpleMenuUI:
         if not options:
             draw.text((self.PADDING, y), empty_text, fill=self.COLOR_TEXT, font=self.font)
         else:
-            for i, option in enumerate(options):
+            available_height = self.HEIGHT - y - self.PADDING
+            max_visible = available_height // self.LINE_HEIGHT
+            scroll_start = _list_window_start(menu, selected_idx, len(options), max_visible)
+
+            for i, option in enumerate(options[scroll_start:scroll_start + max_visible], start=scroll_start):
                 text = self._option_text(option)
 
                 if i == selected_idx:
@@ -253,8 +270,10 @@ class PlaybackUI:
         image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
         draw = ImageDraw.Draw(image)
         
-        # File name at top
+        # File name at top, leaving room on the right for the battery indicator
         file_name = player.current_file.stem if player.current_file else "No file"
+        header_width = self.WIDTH - 2 * self.PADDING - BatteryIndicatorUI.RESERVED_WIDTH
+        file_name = truncate_to_width(file_name, self.font_large.getlength("0"), header_width)
         draw.text((self.PADDING, self.PADDING), file_name, fill=self.COLOR_TEXT, font=self.font_large)
         
         # Play/pause icon in center
@@ -509,3 +528,82 @@ class ToastUI:
         draw.text((text_x, box_y + 6), text, fill=self.COLOR_TEXT, font=self.font)
 
         return base_image
+
+
+class BatteryIndicatorUI:
+    """
+    Battery indicator drawn in the top-right corner of every menu's header:
+    "[IIII]" with the percentage centered underneath, both at half the
+    header font size so the two lines fit in the header's height. Each "I"
+    is 25% of charge - filled ones in the text color, empty ones darker.
+    """
+
+    WIDTH = 240
+    PADDING = 10
+    HEADER_HEIGHT = 36  # same as the menus' LINE_HEIGHT
+
+    # Horizontal space headers must leave free on the right for the
+    # indicator: "[IIII]" is 6 chars at 6px each (JetBrainsMono's advance
+    # is 0.6em, at size 10), plus a small gap to the header text.
+    RESERVED_WIDTH = 40
+
+    COLOR_BG = "#2D132B"
+    COLOR_TEXT = "#7F1437"
+    COLOR_CHARGE = "#7F1437"
+    COLOR_EMPTY = "#510A32"
+
+    BARS = 4
+    # Text baselines within the header, picked so the two-line block is
+    # vertically centered on the 20px header text next to it
+    BAR_BASELINE = 11
+    PERCENT_BASELINE = 22
+
+    def __init__(self):
+        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
+        self.font = ImageFont.truetype(str(font_path), size=10)
+        self.char_width = self.font.getlength("0")
+        # The indicator only changes when the percentage does, but menus can
+        # redraw at 20 fps while text scrolls - so render it once per value
+        # and paste the cached image.
+        self._cache_percent = object()
+        self._cache_image = None
+
+    def render_over(self, base_image, percent):
+        """
+        Draw the indicator onto an already-rendered menu image.
+
+        Args:
+            base_image: PIL Image to draw onto (mutated in place)
+            percent: battery charge 0-100, or None if unknown
+
+        Returns:
+            base_image
+        """
+        if percent != self._cache_percent:
+            self._cache_image = self._render(percent)
+            self._cache_percent = percent
+        x = self.WIDTH - self.PADDING - self._cache_image.width
+        base_image.paste(self._cache_image, (x, self.PADDING))
+        return base_image
+
+    def _render(self, percent):
+        bar_chars = 2 + self.BARS
+        width = math.ceil(bar_chars * self.char_width)
+        image = Image.new("RGB", (width, self.HEADER_HEIGHT), self.COLOR_BG)
+        draw = ImageDraw.Draw(image)
+
+        # A bar stays lit until its whole 25% is used up (1-25% -> one bar)
+        filled = 0 if percent is None else math.ceil(percent / (100 / self.BARS))
+
+        draw.text((0, self.BAR_BASELINE), "[", fill=self.COLOR_TEXT, font=self.font, anchor="ls")
+        for i in range(self.BARS):
+            color = self.COLOR_CHARGE if i < filled else self.COLOR_EMPTY
+            draw.text(((i + 1) * self.char_width, self.BAR_BASELINE), "I", fill=color, font=self.font, anchor="ls")
+        draw.text(((bar_chars - 1) * self.char_width, self.BAR_BASELINE), "]",
+                  fill=self.COLOR_TEXT, font=self.font, anchor="ls")
+
+        percent_text = "--%" if percent is None else f"{percent}%"
+        percent_x = (bar_chars - len(percent_text)) * self.char_width / 2
+        draw.text((percent_x, self.PERCENT_BASELINE), percent_text, fill=self.COLOR_TEXT, font=self.font, anchor="ls")
+
+        return image

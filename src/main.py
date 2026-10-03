@@ -7,10 +7,11 @@ import time
 from pathlib import Path
 from enum import Enum
 
+from battery import BatteryMonitor
 from bluetooth_manager import BluetoothManager
 from display import Display
 from file_browser import FileBrowser
-from menu_renderer import FileBrowserUI, PlaybackUI, SimpleMenuUI, StatusPopupUI, ToastUI
+from menu_renderer import BatteryIndicatorUI, FileBrowserUI, PlaybackUI, SimpleMenuUI, StatusPopupUI, ToastUI
 from input_handler import GamePi13InputHandler, ButtonAction
 from player import AudioPlayer
 from simple_menu import SimpleMenu, MenuOption
@@ -33,6 +34,8 @@ class SleepcastApp:
     BT_CHECK_INTERVAL = 0.1        # seconds between Bluetooth state polls
     BT_POPUP_CLOSE_DELAY = 1.5     # seconds a pair/connect result stays up before auto-closing
     BT_TOAST_DURATION = 2.5        # seconds the auto-reconnect result toast stays up
+    BATTERY_CHECK_INTERVAL = 5.0   # seconds between battery readings
+    LOW_BATTERY_POPUP_DURATION = 3.0  # seconds "Battery low" shows before shutting down
 
     def __init__(self, music_directory=None):
         """
@@ -72,6 +75,17 @@ class SleepcastApp:
         self.playback_ui = PlaybackUI()
         self.status_popup_ui = StatusPopupUI()
         self.toast_ui = ToastUI()
+        self.battery_ui = BatteryIndicatorUI()
+
+        # Battery (UPS HAT over I2C, see battery.py). First reading right away
+        # so the indicator isn't blank on the first frame.
+        self.battery = BatteryMonitor()
+        self.battery.sample()
+        # Set once the battery is critically low: the time the "Battery low"
+        # popup went up. The app exits LOW_BATTERY_POPUP_DURATION later and
+        # powers the Pi off after cleanup (see run()).
+        self.low_battery_shutdown_time = None
+        self.power_off_requested = False
 
         # Bluetooth manager (BlueZ over D-Bus, see bluetooth_manager.py)
         project_root = Path(__file__).parent.parent
@@ -94,6 +108,7 @@ class SleepcastApp:
         self.last_playback_update = 0
         self.last_scroll_check = 0
         self.last_bt_check = 0
+        self.last_battery_check = time.time()
 
         # Setup input callbacks
         self._setup_input_handlers()
@@ -389,6 +404,28 @@ class SleepcastApp:
             ])
             self.needs_redraw = True
 
+    def _update_battery(self):
+        """Take a battery reading, and start the graceful low-battery shutdown
+        if it's critically low. Called on a throttled timer from run()."""
+        if self.battery.sample():
+            self.needs_redraw = True
+
+        if self.low_battery_shutdown_time is None and self.battery.is_critically_low():
+            print(f"Battery at {self.battery.percent}% - shutting down")
+            self.low_battery_shutdown_time = time.time()
+            self.needs_redraw = True
+
+    @staticmethod
+    def _power_off():
+        """Power off the Pi. The app runs as a systemd user service, which
+        isn't in an active login session, so polkit won't allow a plain
+        `systemctl poweroff` - go through (passwordless) sudo instead."""
+        print("Powering off")
+        try:
+            subprocess.run(["sudo", "-n", "systemctl", "poweroff"], check=False)
+        except Exception as e:
+            print(f"Power off failed: {e}")
+
     @staticmethod
     def _set_wifi_blocked(blocked):
         """
@@ -447,7 +484,6 @@ class SleepcastApp:
         elif self.state == MenuState.BLUETOOTH_PAIR:
             image = self.menu_ui.render(
                 "Pair New Device", self.bluetooth_pair_menu,
-                spinning=self.bluetooth_manager.is_discovering(),
                 empty_text="Searching...",
             )
         elif self.state == MenuState.BLUETOOTH_KNOWN:
@@ -469,10 +505,15 @@ class SleepcastApp:
 
             image = self.playback_ui.render(self.player, show_volume=show_volume)
 
+        image = self.battery_ui.render_over(image, self.battery.percent)
+
+        # The low-battery shutdown popup takes priority over everything.
         # Bluetooth pair/connect popup takes priority over the auto-reconnect
         # toast - they can't really both be showing in practice (the toast is
         # startup-only and short-lived), but keep this deterministic.
-        if self.bt_popup is not None:
+        if self.low_battery_shutdown_time is not None:
+            image = self.status_popup_ui.render_over(image, "Battery low", "in_progress")
+        elif self.bt_popup is not None:
             image = self.status_popup_ui.render_over(image, self.bt_popup["message"], self.bt_popup["phase"])
         elif self.bt_toast is not None:
             image = self.toast_ui.render_over(image, self.bt_toast["message"])
@@ -526,6 +567,22 @@ class SleepcastApp:
                     self.last_bt_check = current_time
                     self._update_bluetooth()
 
+                    # Low-battery shutdown: keep the popup's spinner animating
+                    # (on this same throttled timer), then leave the loop -
+                    # cleanup() stops playback and disconnects Bluetooth
+                    # before the Pi is powered off below.
+                    if self.low_battery_shutdown_time is not None:
+                        if current_time - self.low_battery_shutdown_time >= self.LOW_BATTERY_POPUP_DURATION:
+                            self.power_off_requested = True
+                            self.running = False
+                        else:
+                            self.needs_redraw = True
+
+                current_time = time.time()
+                if current_time - self.last_battery_check >= self.BATTERY_CHECK_INTERVAL:
+                    self.last_battery_check = current_time
+                    self._update_battery()
+
                 time.sleep(0.01)  # Small sleep to prevent CPU spinning
         
         except KeyboardInterrupt:
@@ -533,6 +590,8 @@ class SleepcastApp:
         
         finally:
             self.cleanup()
+            if self.power_off_requested:
+                self._power_off()
     
     def cleanup(self):
         """Clean up resources."""
@@ -540,6 +599,7 @@ class SleepcastApp:
         self._stop_playback()
         self.bluetooth_manager.disconnect_all()
         self.bluetooth_manager.stop()
+        self.battery.close()
         self.display.clear()
         self.display.close()
         self.input_handler.close()

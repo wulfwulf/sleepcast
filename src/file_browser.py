@@ -33,6 +33,7 @@ class FileBrowser:
         self.root_path = Path(root_path)
         self.current_path = self.root_path
         self.selected_index = 0
+        self.window_start = 0  # first visible item when the list overflows, see menu_renderer.py
         self.items = []
         self.refresh()
     
@@ -40,6 +41,7 @@ class FileBrowser:
         """Reload items from current directory."""
         self.items = []
         self.selected_index = 0
+        self.window_start = 0
         
         if self.current_path.exists() and self.current_path.is_dir():
             try:

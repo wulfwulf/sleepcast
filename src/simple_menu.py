@@ -23,6 +23,7 @@ class SimpleMenu:
         """
         self.options = options
         self.selected_index = 0
+        self.window_start = 0  # first visible option when the list overflows, see menu_renderer.py
 
     def get_options(self):
         """Get the list of menu options."""
