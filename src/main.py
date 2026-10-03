@@ -121,6 +121,7 @@ class SleepcastApp:
         self.input_handler.on_action(ButtonAction.RIGHT, self._on_right)
         self.input_handler.on_action(ButtonAction.CONFIRM, self._on_confirm)
         self.input_handler.on_action(ButtonAction.CANCEL, self._on_cancel)
+        self.input_handler.on_action(ButtonAction.EXIT, self._on_exit)
     
     def _on_up(self):
         """Handle up button press."""
@@ -244,8 +245,9 @@ class SleepcastApp:
     def _on_cancel(self):
         """Handle cancel/back button press."""
         if self.state == MenuState.MAIN_MENU:
-            print("CANCEL pressed - Exiting")
-            self.running = False
+            # Nothing to go back to - exiting takes Select + Start instead
+            # (see _on_exit), so a quick extra tap of B can't close the app.
+            pass
         elif self.state == MenuState.BLUETOOTH:
             print("CANCEL pressed - Returning to main menu")
             self.state = MenuState.MAIN_MENU
@@ -275,6 +277,12 @@ class SleepcastApp:
             self.state = MenuState.FILE_BROWSER
             self.needs_redraw = True
     
+    def _on_exit(self):
+        """Handle Select + Start pressed together: exit, from the main menu only."""
+        if self.state == MenuState.MAIN_MENU:
+            print("SELECT + START pressed - Exiting")
+            self.running = False
+
     def _current_selection_needs_scroll(self):
         """Whether the active menu's selected item currently needs animated scrolling."""
         if self.state == MenuState.MAIN_MENU:

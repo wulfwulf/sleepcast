@@ -7,14 +7,15 @@ A bedside MP3 player built on a Raspberry Pi Zero 2 W and a GamePi13 handheld HA
 - **Raspberry Pi Zero 2 W**
 - **GamePi13** — a Waveshare LCD game HAT: 1.3" IPS screen, 240x240 resolution, ST7789 driver chip over SPI, 12 buttons, 3.5mm audio jack + onboard speaker
 
-Only 6 of the HAT's 12 buttons are used:
+Only 8 of the HAT's 12 buttons are used:
 
 | Button | Action |
 |---|---|
 | D-pad Up / Down | Move selection in a list; adjust volume during playback |
 | D-pad Left / Right | (unused in menus); skip backward/forward 15s during playback |
 | A | Confirm — enter a folder, play a file, select a menu option |
-| B | Cancel — go back / exit |
+| B | Cancel — go back |
+| Select + Start (together) | Exit the application (main menu only) |
 
 ## One-time Pi setup
 

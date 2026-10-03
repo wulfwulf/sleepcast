@@ -21,6 +21,7 @@ class ButtonAction(Enum):
     RIGHT = "right"
     CONFIRM = "confirm"  # Enter a folder or select a file
     CANCEL = "cancel"    # Go back
+    EXIT = "exit"        # Select + Start pressed together
 
 
 @dataclass
@@ -82,6 +83,13 @@ class GamePi13InputHandler:
             self.buttons["CANCEL"] = GPIOButton(self.GPIO_PINS["B"])
             self.buttons["CANCEL"].when_pressed = lambda: self._button_pressed(ButtonAction.CANCEL)
 
+            # Exit combo (Select + Start): fires when either is pressed while
+            # the other is already held, so the order doesn't matter
+            self.buttons["SELECT"] = GPIOButton(self.GPIO_PINS["SELECT"])
+            self.buttons["START"] = GPIOButton(self.GPIO_PINS["START"])
+            self.buttons["SELECT"].when_pressed = lambda: self._combo_pressed("START")
+            self.buttons["START"].when_pressed = lambda: self._combo_pressed("SELECT")
+
         except Exception as e:
             print(f"Warning: Could not initialize GPIO buttons: {e}")
             print("Running in simulated mode")
@@ -91,6 +99,11 @@ class GamePi13InputHandler:
         if action in self.callbacks:
             self.callbacks[action]()
     
+    def _combo_pressed(self, other_button):
+        """Internal callback for half of the Select + Start combo."""
+        if self.buttons[other_button].is_pressed:
+            self._button_pressed(ButtonAction.EXIT)
+
     def on_action(self, action: ButtonAction, callback):
         """Register a callback for a button action."""
         self.callbacks[action] = callback
