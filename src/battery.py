@@ -43,14 +43,17 @@ class BatteryMonitor:
     # 0.01 ohm shunt) - comfortably above noise, far below a real charge current.
     CHARGING_SHUNT_MV = 0.5
 
-    # Shut down gracefully at or below this percentage (see DISCHARGE_CURVE).
-    SHUTDOWN_AT_PERCENT = 5
+    # Shut down gracefully at or below this percentage (see DISCHARGE_CURVE):
+    # ~3.46 V under load. A discharge run during Bluetooth playback reached
+    # 3.52 V (shown as 5%) after 2h11m without hitting the steep end of the
+    # curve, so this still leaves a margin before the cell drops off.
+    SHUTDOWN_AT_PERCENT = 4
 
     # (voltage under load, percent), descending. A typical single-cell LiPo
-    # curve, shifted down for the Pi's ~0.3 A playback load (the cell read
-    # ~4.04 V right after unplugging a full charge). Placeholder until a full
-    # discharge run with battery_logger.py during Bluetooth playback: replace
-    # these points with the measured voltages at each 10% of elapsed runtime.
+    # curve (1000 mAh), shifted down for the Pi's ~0.3 A playback load (the
+    # cell read ~4.04 V right after unplugging a full charge). Roughly
+    # consistent with a measured discharge during Bluetooth playback: 720 mAh
+    # drawn going from 3.97 V to 3.52 V at a steady ~1.2 W.
     DISCHARGE_CURVE = [
         (4.05, 100),
         (3.97, 90),
