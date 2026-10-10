@@ -76,7 +76,19 @@ dtparam=act_led_activelow=on
 
 Reboot for it to take effect.
 
-### 6. Python environment
+### 6. Keep logs across reboots
+
+Raspberry Pi OS keeps the systemd journal in RAM only (`/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf`), so the app's logs are lost on every reboot or low-battery shutdown. Override it, capped so it can't fill the SD card:
+
+```bash
+sudo mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\n' | sudo tee /etc/systemd/journald.conf.d/90-persistent-storage.conf
+sudo systemctl restart systemd-journald
+```
+
+Logs from the previous boot: `journalctl --user -u sleepcast -b -1`.
+
+### 7. Python environment
 
 ```bash
 cd ~/sleepcast
