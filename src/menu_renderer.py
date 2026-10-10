@@ -1,5 +1,6 @@
 """
-UI rendering for the file browser and playback menu.
+UI rendering for every screen: list menus (main/Bluetooth menus and the file
+browser), the playback screen, and the popups/indicators drawn over them.
 """
 
 from PIL import Image, ImageDraw, ImageFont
@@ -8,6 +9,12 @@ import math
 import time
 
 from scroll_text import ScrollState, draw_clipped_text, text_width, truncate_to_width, visible_window
+
+FONT_PATH = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
+
+
+def _load_font(size):
+    return ImageFont.truetype(str(FONT_PATH), size=size)
 
 
 def _list_window_start(menu, selected_idx, item_count, max_visible):
@@ -32,14 +39,22 @@ def _list_window_start(menu, selected_idx, item_count, max_visible):
     return start
 
 
-class FileBrowserUI:
-    """Renders file browser UI to PIL images."""
-    
+def _row_text(label, is_folder):
+    # Leading chevron marks entries that lead to another menu/folder (the
+    # Finder/VS Code disclosure-arrow convention) vs. leaf entries like a
+    # file or a device. It has to be at the front, not a trailing marker,
+    # since a long name scrolls for a while before its end is visible.
+    return f"› {label}" if is_folder else label
+
+
+class _ListMenuUI:
+    """Shared layout for list screens: header, divider, scrollable list."""
+
     WIDTH = 240
     HEIGHT = 240
     LINE_HEIGHT = 36
     PADDING = 10
-    
+
     # Color palette
     COLOR_BG = "#2D132B"
     COLOR_TEXT = "#7F1437"
@@ -48,26 +63,75 @@ class FileBrowserUI:
     COLOR_DIVIDER = "#7F1437"
 
     def __init__(self):
-        # Load JetBrains Mono font
-        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
-        self.font = ImageFont.truetype(str(font_path), size=20)
+        self.font = _load_font(20)
         self.char_width = self.font.getlength("0")  # monospace font, see scroll_text.py
         self.scroll_state = ScrollState()
+
+    def _overflows(self, text):
+        """Whether `text` is too wide for a list row and needs animated scrolling."""
+        return text_width(text, self.char_width) > self.WIDTH - 2 * self.PADDING
+
+    def _render_list(self, header_text, header_x, rows, selected_idx, window_owner, empty_text):
+        """
+        Draw a complete list screen.
+
+        Args:
+            header_text: text drawn at the top, starting at x=`header_x`
+            header_x: left edge of the header text
+            rows: list of (text, scroll_key) - scroll_key identifies the row
+                for ScrollState, so re-selecting it restarts its scroll
+            selected_idx: index of the highlighted row
+            window_owner: the menu model whose `window_start` tracks the visible slice
+            empty_text: shown instead of the list when `rows` is empty
+
+        Returns:
+            PIL Image
+        """
+        image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
+        draw = ImageDraw.Draw(image)
+
+        draw.text((header_x, self.PADDING), header_text, fill=self.COLOR_TEXT, font=self.font)
+
+        # Divider line
+        y = self.PADDING + self.LINE_HEIGHT + 2
+        draw.line([(self.PADDING, y), (self.WIDTH - self.PADDING, y)], fill=self.COLOR_DIVIDER)
+
+        # List
+        y = y + 5
+        available_width = self.WIDTH - 2 * self.PADDING
+
+        if not rows:
+            draw.text((self.PADDING, y), empty_text, fill=self.COLOR_TEXT, font=self.font)
+            return image
+
+        max_visible = (self.HEIGHT - y - self.PADDING) // self.LINE_HEIGHT
+        # Only scroll the list when the selection leaves the visible window
+        scroll_start = _list_window_start(window_owner, selected_idx, len(rows), max_visible)
+
+        for i, (text, scroll_key) in enumerate(rows[scroll_start:scroll_start + max_visible], start=scroll_start):
+            if i == selected_idx:
+                # Highlight selected row, scrolling its text if it overflows
+                box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
+                max_offset = max(0, text_width(text, self.char_width) - available_width)
+                offset = self.scroll_state.get_offset(scroll_key, max_offset)
+                visible_text, draw_x = visible_window(text, self.char_width, offset, available_width)
+                draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
+            else:
+                display_text = truncate_to_width(text, self.char_width, available_width)
+                draw.text((self.PADDING, y), display_text, fill=self.COLOR_TEXT, font=self.font)
+
+            y += self.LINE_HEIGHT
+
+        return image
+
+
+class FileBrowserUI(_ListMenuUI):
+    """Renders the file browser to PIL images."""
 
     def needs_scroll_redraw(self, file_browser):
         """Whether the currently selected item's text overflows and needs animated scrolling."""
         item = file_browser.get_selected_item()
-        if not item:
-            return False
-        text = self._item_text(item)
-        available_width = self.WIDTH - 2 * self.PADDING
-        return text_width(text, self.char_width) > available_width
-
-    def _item_text(self, item):
-        # Leading chevron marks folders (the Finder/VS Code disclosure-arrow
-        # convention) - it has to be at the front, not a trailing marker,
-        # since a long file name scrolls for a while before its end is visible.
-        return f"› {item.name}" if item.is_folder else item.name
+        return bool(item) and self._overflows(_row_text(item.name, item.is_folder))
 
     def render(self, file_browser):
         """
@@ -79,9 +143,6 @@ class FileBrowserUI:
         Returns:
             PIL Image
         """
-        image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
-        draw = ImageDraw.Draw(image)
-
         # Header with breadcrumb: left-aligned normally, but if it's too long to
         # fit, anchored so the end of the path stays visible (start clips off-screen).
         # The space on the right is reserved for the battery indicator.
@@ -92,83 +153,19 @@ class FileBrowserUI:
             breadcrumb_x = self.PADDING
         else:
             breadcrumb_x = self.PADDING + header_width - breadcrumb_width
-        draw.text((breadcrumb_x, self.PADDING), breadcrumb, fill=self.COLOR_TEXT, font=self.font)
 
-        # Divider line
-        y = self.PADDING + self.LINE_HEIGHT + 2
-        draw.line([(self.PADDING, y), (self.WIDTH - self.PADDING, y)], fill=self.COLOR_DIVIDER)
-
-        # Items list
-        y = y + 5
-        items = file_browser.get_current_items()
-        selected_idx = file_browser.selected_index
-        available_width = self.WIDTH - 2 * self.PADDING
-
-        if not items:
-            draw.text((self.PADDING, y), "(empty folder)", fill=self.COLOR_TEXT, font=self.font)
-        else:
-            # Calculate how many items we can show
-            available_height = self.HEIGHT - y - self.PADDING
-            max_visible = available_height // self.LINE_HEIGHT
-
-            # Only scroll the list when the selection leaves the visible window
-            scroll_start = _list_window_start(file_browser, selected_idx, len(items), max_visible)
-
-            for i, item in enumerate(items[scroll_start:scroll_start + max_visible]):
-                actual_idx = scroll_start + i
-                text = self._item_text(item)
-
-                if actual_idx == selected_idx:
-                    # Highlight selected item, scrolling its text if it overflows
-                    box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
-                    max_offset = max(0, text_width(text, self.char_width) - available_width)
-                    offset = self.scroll_state.get_offset(str(item.path), max_offset)
-                    visible_text, draw_x = visible_window(text, self.char_width, offset, available_width)
-                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
-                else:
-                    display_text = truncate_to_width(text, self.char_width, available_width)
-                    draw.text((self.PADDING, y), display_text, fill=self.COLOR_TEXT, font=self.font)
-
-                y += self.LINE_HEIGHT
-
-        return image
+        rows = [(_row_text(item.name, item.is_folder), str(item.path)) for item in file_browser.get_current_items()]
+        return self._render_list(breadcrumb, breadcrumb_x, rows, file_browser.selected_index,
+                                 file_browser, "(empty folder)")
 
 
-class SimpleMenuUI:
+class SimpleMenuUI(_ListMenuUI):
     """Renders a simple list-based menu (e.g. main menu, Bluetooth menu) to PIL images."""
-
-    WIDTH = 240
-    HEIGHT = 240
-    LINE_HEIGHT = 36
-    PADDING = 10
-
-    # Color palette
-    COLOR_BG = "#2D132B"
-    COLOR_TEXT = "#7F1437"
-    COLOR_HIGHLIGHT_BG = "#7F1437"
-    COLOR_HIGHLIGHT_TEXT = "#2D132B"
-    COLOR_DIVIDER = "#7F1437"
-
-    def __init__(self):
-        # Load JetBrains Mono font
-        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
-        self.font = ImageFont.truetype(str(font_path), size=20)
-        self.char_width = self.font.getlength("0")  # monospace font, see scroll_text.py
-        self.scroll_state = ScrollState()
 
     def needs_scroll_redraw(self, menu):
         """Whether the currently selected option's text overflows and needs animated scrolling."""
         option = menu.get_selected()
-        if not option:
-            return False
-        available_width = self.WIDTH - 2 * self.PADDING
-        return text_width(self._option_text(option), self.char_width) > available_width
-
-    def _option_text(self, option):
-        # See FileBrowserUI._item_text: same leading-chevron convention for
-        # options that navigate to another menu (e.g. Files, Bluetooth,
-        # Pair New Device) vs. leaf entries (e.g. a specific device).
-        return f"› {option.label}" if option.is_folder else option.label
+        return bool(option) and self._overflows(_row_text(option.label, option.is_folder))
 
     def render(self, title, menu, empty_text="(no options)"):
         """
@@ -182,48 +179,12 @@ class SimpleMenuUI:
         Returns:
             PIL Image
         """
-        image = Image.new("RGB", (self.WIDTH, self.HEIGHT), self.COLOR_BG)
-        draw = ImageDraw.Draw(image)
-
         # Header, leaving room on the right for the battery indicator
         header_width = self.WIDTH - 2 * self.PADDING - BatteryIndicatorUI.RESERVED_WIDTH
         header_text = truncate_to_width(title, self.char_width, header_width)
-        draw.text((self.PADDING, self.PADDING), header_text, fill=self.COLOR_TEXT, font=self.font)
 
-        # Divider line
-        y = self.PADDING + self.LINE_HEIGHT + 2
-        draw.line([(self.PADDING, y), (self.WIDTH - self.PADDING, y)], fill=self.COLOR_DIVIDER)
-
-        # Options list
-        y = y + 5
-        options = menu.get_options()
-        selected_idx = menu.selected_index
-        available_width = self.WIDTH - 2 * self.PADDING
-
-        if not options:
-            draw.text((self.PADDING, y), empty_text, fill=self.COLOR_TEXT, font=self.font)
-        else:
-            available_height = self.HEIGHT - y - self.PADDING
-            max_visible = available_height // self.LINE_HEIGHT
-            scroll_start = _list_window_start(menu, selected_idx, len(options), max_visible)
-
-            for i, option in enumerate(options[scroll_start:scroll_start + max_visible], start=scroll_start):
-                text = self._option_text(option)
-
-                if i == selected_idx:
-                    # Highlight selected option, scrolling its text if it overflows
-                    box = (self.PADDING - 2, y - 1, self.WIDTH - self.PADDING + 2, y + self.LINE_HEIGHT - 2)
-                    max_offset = max(0, text_width(text, self.char_width) - available_width)
-                    offset = self.scroll_state.get_offset(option.value, max_offset)
-                    visible_text, draw_x = visible_window(text, self.char_width, offset, available_width)
-                    draw_clipped_text(image, box, visible_text, self.font, self.COLOR_HIGHLIGHT_TEXT, self.COLOR_HIGHLIGHT_BG, draw_x)
-                else:
-                    display_text = truncate_to_width(text, self.char_width, available_width)
-                    draw.text((self.PADDING, y), display_text, fill=self.COLOR_TEXT, font=self.font)
-
-                y += self.LINE_HEIGHT
-
-        return image
+        rows = [(_row_text(option.label, option.is_folder), option.value) for option in menu.get_options()]
+        return self._render_list(header_text, self.PADDING, rows, menu.selected_index, menu, empty_text)
 
 
 class PlaybackUI:
@@ -247,11 +208,9 @@ class PlaybackUI:
     VOLUME_SEGMENTS = 10
     
     def __init__(self):
-        # Load JetBrains Mono font
-        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
-        self.font_large = ImageFont.truetype(str(font_path), size=20)
-        self.font_small = ImageFont.truetype(str(font_path), size=14)
-        self.font_icon = ImageFont.truetype(str(font_path), size=60)  # 3x larger for play/pause
+        self.font_large = _load_font(20)
+        self.font_small = _load_font(14)
+        self.font_icon = _load_font(60)  # 3x larger for play/pause
         
         # Volume popup state
         self.volume_popup_time = None
@@ -399,7 +358,7 @@ class PlaybackUI:
 class StatusPopupUI:
     """
     Renders the spinner/success/error popup used for Bluetooth pair/connect
-    status (e.g. "Pairing with AirPods Pro...", then a success or error
+    status (e.g. "Pairing with Headphones...", then a success or error
     message) - a centered box over whatever menu is currently on screen,
     styled like the playback menu's volume popup.
     """
@@ -424,9 +383,8 @@ class StatusPopupUI:
     ICONS = {"success": "■", "error": "□"}
 
     def __init__(self):
-        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
-        self.font = ImageFont.truetype(str(font_path), size=18)
-        self.font_icon = ImageFont.truetype(str(font_path), size=28)
+        self.font = _load_font(18)
+        self.font_icon = _load_font(28)
         self.scroll_state = ScrollState()
 
     def render_over(self, base_image, text, phase):
@@ -435,7 +393,7 @@ class StatusPopupUI:
 
         Args:
             base_image: PIL Image to draw onto (mutated in place)
-            text: status text, e.g. "Pairing with AirPods Pro...", "Paired", "Not in range"
+            text: status text, e.g. "Pairing with Headphones...", "Paired", "Not in range"
             phase: "in_progress" | "success" | "error"
 
         Returns:
@@ -502,8 +460,7 @@ class ToastUI:
     COLOR_BORDER = "#7F1437"
 
     def __init__(self):
-        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
-        self.font = ImageFont.truetype(str(font_path), size=14)
+        self.font = _load_font(14)
 
     def render_over(self, base_image, text):
         """Draw the toast onto an already-rendered image. Returns base_image."""
@@ -559,8 +516,7 @@ class BatteryIndicatorUI:
     PERCENT_BASELINE = 22
 
     def __init__(self):
-        font_path = Path(__file__).parent.parent / "assets" / "fonts" / "JetBrainsMono" / "JetBrainsMono-Regular.ttf"
-        self.font = ImageFont.truetype(str(font_path), size=10)
+        self.font = _load_font(10)
         self.char_width = self.font.getlength("0")
         # The indicator only changes when the percentage does, but menus can
         # redraw at 20 fps while text scrolls - so render it once per value

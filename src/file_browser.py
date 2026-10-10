@@ -12,9 +12,6 @@ class MenuItem:
     name: str
     path: Path
     is_folder: bool
-    
-    def __str__(self):
-        return f"[{self.name}]" if self.is_folder else self.name
 
 
 class FileBrowser:

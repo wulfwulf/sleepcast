@@ -123,64 +123,40 @@ class SleepcastApp:
         self.input_handler.on_action(ButtonAction.CANCEL, self._on_cancel)
         self.input_handler.on_action(ButtonAction.EXIT, self._on_exit)
     
+    def _current_list(self):
+        """The selectable list model (SimpleMenu or FileBrowser) shown in the
+        current state, or None on the playback screen."""
+        return {
+            MenuState.MAIN_MENU: self.main_menu,
+            MenuState.BLUETOOTH: self.bluetooth_menu,
+            MenuState.BLUETOOTH_PAIR: self.bluetooth_pair_menu,
+            MenuState.BLUETOOTH_KNOWN: self.bluetooth_known_menu,
+            MenuState.FILE_BROWSER: self.browser,
+        }.get(self.state)
+
+    def _change_volume(self, delta):
+        self.player.set_volume(self.player.get_volume() + delta)
+        self.volume_adjustment_time = time.time()
+        self.needs_redraw = True
+
     def _on_up(self):
-        """Handle up button press."""
-        if self.state == MenuState.MAIN_MENU:
-            print("UP pressed")
-            self.main_menu.move_up()
-            self.needs_redraw = True
-        elif self.state == MenuState.BLUETOOTH:
-            print("UP pressed")
-            self.bluetooth_menu.move_up()
-            self.needs_redraw = True
-        elif self.state == MenuState.BLUETOOTH_PAIR:
-            if self.bt_popup is None:
-                self.bluetooth_pair_menu.move_up()
-                self.needs_redraw = True
-        elif self.state == MenuState.BLUETOOTH_KNOWN:
-            if self.bt_popup is None:
-                self.bluetooth_known_menu.move_up()
-                self.needs_redraw = True
-        elif self.state == MenuState.FILE_BROWSER:
-            print("UP pressed")
-            self.browser.move_up()
-            self.needs_redraw = True
-        elif self.state == MenuState.PLAYBACK:
+        """Handle up button press: move the selection, or volume up during playback."""
+        if self.state == MenuState.PLAYBACK:
             print("UP pressed - Volume up")
-            current_volume = self.player.get_volume()
-            self.player.set_volume(current_volume + 10)
-            self.volume_adjustment_time = time.time()
+            self._change_volume(+10)
+        elif self.bt_popup is None:  # the Bluetooth popup blocks list navigation
+            self._current_list().move_up()
             self.needs_redraw = True
-    
+
     def _on_down(self):
-        """Handle down button press."""
-        if self.state == MenuState.MAIN_MENU:
-            print("DOWN pressed")
-            self.main_menu.move_down()
-            self.needs_redraw = True
-        elif self.state == MenuState.BLUETOOTH:
-            print("DOWN pressed")
-            self.bluetooth_menu.move_down()
-            self.needs_redraw = True
-        elif self.state == MenuState.BLUETOOTH_PAIR:
-            if self.bt_popup is None:
-                self.bluetooth_pair_menu.move_down()
-                self.needs_redraw = True
-        elif self.state == MenuState.BLUETOOTH_KNOWN:
-            if self.bt_popup is None:
-                self.bluetooth_known_menu.move_down()
-                self.needs_redraw = True
-        elif self.state == MenuState.FILE_BROWSER:
-            print("DOWN pressed")
-            self.browser.move_down()
-            self.needs_redraw = True
-        elif self.state == MenuState.PLAYBACK:
+        """Handle down button press: move the selection, or volume down during playback."""
+        if self.state == MenuState.PLAYBACK:
             print("DOWN pressed - Volume down")
-            current_volume = self.player.get_volume()
-            self.player.set_volume(current_volume - 10)
-            self.volume_adjustment_time = time.time()
+            self._change_volume(-10)
+        elif self.bt_popup is None:
+            self._current_list().move_down()
             self.needs_redraw = True
-    
+
     def _on_left(self):
         """Handle left button press."""
         if self.state == MenuState.PLAYBACK:
@@ -285,17 +261,10 @@ class SleepcastApp:
 
     def _current_selection_needs_scroll(self):
         """Whether the active menu's selected item currently needs animated scrolling."""
-        if self.state == MenuState.MAIN_MENU:
-            return self.menu_ui.needs_scroll_redraw(self.main_menu)
-        elif self.state == MenuState.BLUETOOTH:
-            return self.menu_ui.needs_scroll_redraw(self.bluetooth_menu)
-        elif self.state == MenuState.BLUETOOTH_PAIR:
-            return self.menu_ui.needs_scroll_redraw(self.bluetooth_pair_menu)
-        elif self.state == MenuState.BLUETOOTH_KNOWN:
-            return self.menu_ui.needs_scroll_redraw(self.bluetooth_known_menu)
-        elif self.state == MenuState.FILE_BROWSER:
-            return self.browser_ui.needs_scroll_redraw(self.browser)
-        return False
+        if self.state == MenuState.PLAYBACK:
+            return False
+        ui = self.browser_ui if self.state == MenuState.FILE_BROWSER else self.menu_ui
+        return ui.needs_scroll_redraw(self._current_list())
 
     @staticmethod
     def _device_label(device, is_positive):
@@ -470,10 +439,9 @@ class SleepcastApp:
         """Stop playback and clean up."""
         self._set_wifi_blocked(False)
         try:
-            self.player.pause()
             self.player.stop()
-        except:
-            pass
+        except Exception as e:
+            print(f"Stopping playback failed: {e!r}")
     
     def update(self):
         """Update display if needed."""
@@ -548,6 +516,7 @@ class SleepcastApp:
                     if current_time - self.last_playback_update >= 1.0:
                         # Check if playback finished and exit to file browser
                         if self.player.is_playback_finished():
+                            print("Playback finished")
                             self._stop_playback()
                             self.state = MenuState.FILE_BROWSER
                             self.needs_redraw = True

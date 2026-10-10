@@ -7,6 +7,10 @@ Wants=pipewire.service wireplumber.service
 Type=simple
 WorkingDirectory=%h/sleepcast
 ExecStart=%h/sleepcast/.venv/bin/python3 %h/sleepcast/src/main.py
+# stdout is a pipe under systemd, so Python would otherwise block-buffer
+# print() output: it reaches the journal late, in chunks, and whatever is
+# still buffered is lost if the process is killed or the power is cut.
+Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=2
 

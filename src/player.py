@@ -2,8 +2,22 @@
 Audio player using mpv.
 """
 
-import mpv
+import time
 from pathlib import Path
+
+import mpv
+
+
+def _mpv_log_handler(level, component, message):
+    """Print mpv's own warnings/errors (e.g. audio output failures, decoder
+    errors) so they end up in the journal. Called on mpv's event thread."""
+    print(f"[mpv] {level} {component}: {message.strip()}")
+
+
+def _create_mpv():
+    player = mpv.MPV(log_handler=_mpv_log_handler, loglevel="warn")
+    player.volume = 50  # Volume in range 0-100
+    return player
 
 
 class AudioPlayer:
@@ -15,13 +29,10 @@ class AudioPlayer:
     
     def __init__(self):
         """Initialize the mpv player."""
-        self.player = mpv.MPV()
+        self.player = _create_mpv()
         self.current_file = None
         self.is_paused = True
         self.last_duration = 0.0  # Track previous duration to detect finish
-        
-        # Volume in range 0-100
-        self.player.volume = 50
     
     def load_file(self, file_path):
         """
@@ -37,15 +48,13 @@ class AudioPlayer:
         # Reinitialize player if it was terminated
         try:
             if self.player is None:
-                self.player = mpv.MPV()
-                self.player.volume = 50
+                self.player = _create_mpv()
             else:
                 # Test if player is still alive
                 _ = self.player.volume
         except:
             # Player is dead, create a new one
-            self.player = mpv.MPV()
-            self.player.volume = 50
+            self.player = _create_mpv()
         
         self.player.play(str(file_path))
         self.player.pause = True
@@ -54,7 +63,6 @@ class AudioPlayer:
         self.last_duration = 0.0  # Reset on new file load
         
         # Wait for duration to load
-        import time
         for _ in range(50):  # Try for up to 5 seconds
             try:
                 if self.player.duration and self.player.duration > 0:
@@ -164,17 +172,11 @@ class AudioPlayer:
             except:
                 pass
         return False
-    
-    
+
     def stop(self):
-        """Stop playback and unload file."""
+        """Stop playback and shut the mpv instance down. Safe to call again
+        afterwards (no-op); load_file creates a fresh instance."""
         if self.player:
             self.player.terminate()
+            self.player = None
         self.last_duration = 0.0
-    
-    def close(self):
-        """Close the player and clean up resources."""
-        try:
-            self.player.terminate()
-        except:
-            pass

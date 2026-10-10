@@ -3,7 +3,6 @@ Input handling for buttons on GamePi13.
 Supports both hardware (gpiozero) and simulated input for testing.
 """
 
-from dataclasses import dataclass
 from enum import Enum
 
 try:
@@ -22,13 +21,6 @@ class ButtonAction(Enum):
     CONFIRM = "confirm"  # Enter a folder or select a file
     CANCEL = "cancel"    # Go back
     EXIT = "exit"        # Select + Start pressed together
-
-
-@dataclass
-class ButtonEvent:
-    """Represents a button press event."""
-    action: ButtonAction
-    timestamp: float = 0.0
 
 
 class GamePi13InputHandler:

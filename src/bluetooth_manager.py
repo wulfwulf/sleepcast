@@ -1,27 +1,28 @@
 """
 Bluetooth manager: BlueZ D-Bus integration over dbus-fast.
 
-BlueZ is driven entirely over D-Bus (see bluetooth-airpods-integration.md).
-dbus-fast is asyncio-native, so this module runs its own event loop on a
-background thread and exposes a thread-safe, non-blocking API that the
-app's synchronous main loop can poll each tick without ever awaiting
+The Pi is the A2DP *source* and the headphones are the *sink*. Audio routing
+itself is handled by PipeWire/WirePlumber, which turns a connected device
+into an audio output automatically - this module only manages pairing and
+connections. dbus-fast is asyncio-native, so this module runs its own event
+loop on a background thread and exposes a thread-safe, non-blocking API that
+the app's synchronous main loop can poll each tick without ever awaiting
 anything itself.
 
-Findings this module implements (see bluetooth-airpods-integration.md for
-the full hardware-verified writeup):
+Hardware-verified behaviors this module relies on:
 - A custom org.bluez.Agent1 is registered and auto-approves every
   authorization/confirmation callback, since there's no UI for a human to
-  answer an interactive prompt and an unanswered one stalls the connection
-  (3.2).
+  answer an interactive prompt and an unanswered one stalls the connection.
 - Trusted is reasserted immediately before every connect attempt, not just
-  once after pairing, since it can't be relied on to have stayed set (3.2).
+  once after pairing, since it can't be relied on to have stayed set
+  (removing a device clears it along with the bond).
 - Connect errors are classified by their D-Bus error text so
-  br-connection-page-timeout (device physically unreachable, e.g. AirPods
-  case closed) is handled differently from an auth stall like
-  br-connection-canceled/refused/unknown (3.1-3.3).
+  br-connection-page-timeout (device physically unreachable, e.g. headphones
+  in their case) is handled differently from an auth stall like
+  br-connection-canceled/refused/unknown.
 - Profile-scoped connect (A2DP sink UUID) is used instead of the
   multi-profile Connect(), matching the confirmed-working `bluetoothctl
-  connect <mac> a2dp-sink` flow (4).
+  connect <mac> a2dp-sink` flow.
 """
 
 import asyncio
@@ -40,8 +41,8 @@ BLUEZ_SERVICE = "org.bluez"
 ADAPTER_PATH = "/org/bluez/hci0"
 AGENT_PATH = "/org/sleepcast/agent"
 
-# A2DP Sink service class UUID. The AirPods are the sink and the Pi is the
-# source, so this is the profile the Pi connects *to* on the AirPods' side.
+# A2DP Sink service class UUID. The headphones are the sink and the Pi is the
+# source, so this is the profile the Pi connects *to* on the headphones' side.
 A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
 
 CONNECT_TIMEOUT = 10.0  # seconds - matches the Sleep-cast.md Bluetooth spec
@@ -92,9 +93,8 @@ def _mac_to_path(mac):
 
 
 def _classify_error(exc):
-    """Map a D-Bus error's text to one of the failure modes in
-    bluetooth-airpods-integration.md section 3, so the caller can decide
-    whether to retry, back off, or surface an environment problem."""
+    """Map a D-Bus error's text to a known failure mode, so the caller can
+    decide whether to retry, back off, or surface an environment problem."""
     text = str(exc).lower()
     if "page-timeout" in text or "page timeout" in text:
         return "page_timeout"
@@ -108,8 +108,8 @@ def _classify_error(exc):
 class _Agent(ServiceInterface):
     """org.bluez.Agent1 that auto-approves everything.
 
-    This is a single-purpose unattended device with one known peer
-    (AirPods) and no UI for answering an interactive prompt, so every
+    This is a single-purpose unattended device (one pair of headphones)
+    with no UI for answering an interactive prompt, so every
     callback approves by returning normally (BlueZ treats a raised
     org.bluez.Error.Rejected/.Canceled as a refusal and a normal return as
     approval - there is no "yes" to send otherwise).
@@ -253,9 +253,6 @@ class BluetoothManager:
         if self._loop is None:
             return
         asyncio.run_coroutine_threadsafe(self._stop_discovery_async(), self._loop)
-
-    def is_discovering(self):
-        return self._discovering
 
     def get_discovered_devices(self):
         """Snapshot of currently-visible, named devices, sorted by name.
@@ -414,7 +411,7 @@ class BluetoothManager:
                 await asyncio.wait_for(device.call_pair(), timeout=CONNECT_TIMEOUT)
 
             # Must be re-applied every time, including right after pairing -
-            # see the module docstring / integration doc 3.2.
+            # see the module docstring.
             await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
             print(f"[bluetooth] paired and trusted {mac}")
             outcome = OperationResult(True, "Paired")
@@ -438,10 +435,9 @@ class BluetoothManager:
             print(f"[bluetooth] pair failed on {mac}: {e.type}: {e.text} (classified as {kind})")
             # Everything except a genuinely unreachable device or a broken
             # environment gets one retry - hardware testing showed
-            # AuthenticationTimeout/AuthenticationCanceled during Pair() are
-            # a real, observed-in-practice BlueZ CTKD race for dual-mode
-            # AirPods (integration doc 3.2's bluez#2427 note): attempt 1
-            # fails or hangs, attempt 2 succeeds, with no other change.
+            # AuthenticationTimeout/AuthenticationCanceled during Pair() from
+            # a BlueZ race with dual-mode (Classic + LE) devices (bluez#2427):
+            # attempt 1 fails or hangs, attempt 2 succeeds, with no other change.
             if kind in ("page_timeout", "profile_unavailable") or _retried:
                 outcome = OperationResult(False, _ERROR_MESSAGES[kind], kind)
         except Exception as e:
@@ -483,12 +479,12 @@ class BluetoothManager:
             props = await self._props(path)
 
             # Reasserted before every connect, not just after pairing -
-            # Trusted can't be relied on to have stayed set (3.2).
+            # Trusted can't be relied on to have stayed set.
             await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
 
             # Profile-scoped connect avoids a known BlueZ issue where
             # simultaneous multi-profile connects can collide and both get
-            # refused (integration doc, section 4).
+            # refused.
             print(f"[bluetooth] Device1.ConnectProfile(a2dp-sink) {mac}")
             await asyncio.wait_for(device.call_connect_profile(A2DP_SINK_UUID), timeout=timeout)
 
@@ -515,7 +511,7 @@ class BluetoothManager:
         except DBusError as e:
             kind = _classify_error(e)
             print(f"[bluetooth] connect failed on {mac}: {e.type}: {e.text} (classified as {kind})")
-            # Auth stalls (stale Trusted, 3.2) and other transient failures
+            # Auth stalls (stale Trusted) and other transient failures
             # both get one retry after a short backoff - hardware testing
             # showed "br-connection-create-socket" right after a disconnect,
             # presumably the previous transport's socket not fully torn
@@ -632,8 +628,8 @@ class BluetoothManager:
 
     async def _watch_device(self, mac):
         """Subscribe to Connected changes on this device so drops and the
-        AirPods' own spontaneous reconnects (integration doc, section 4)
-        are picked up without polling. Once-only per mac per app run."""
+        headphones' own spontaneous reconnects are picked up without
+        polling. Once-only per mac per app run."""
         if mac in self._watched_macs:
             return
         self._watched_macs.add(mac)
@@ -645,6 +641,7 @@ class BluetoothManager:
             if interface != "org.bluez.Device1" or "Connected" not in changed:
                 return
             connected = changed["Connected"].value
+            print(f"[bluetooth] {mac} Connected={connected}")
             with self._connection_lock:
                 name = self._connection_state.name if self._connection_state.mac == mac else None
             self._set_connection_state(mac, name, connected)

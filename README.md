@@ -52,8 +52,6 @@ wireplumber.profiles = {
 
 Restart WirePlumber (or reboot) after adding this. Verify with `bluetoothctl menu endpoint > list` — it should show populated A2DP endpoints.
 
-See [bluetooth-airpods-integration.md](bluetooth-airpods-integration.md) for the full hardware-verified writeup of this and other Bluetooth failure modes.
-
 ### 4. Allow WiFi to be toggled without root
 
 During playback, the app blocks the WiFi radio via `rfkill` — WiFi and Bluetooth share a single radio chip on this hardware, and active WiFi traffic causes audible stutter in the Bluetooth audio stream. It's unblocked again as soon as playback stops. Ethernet (wired or USB gadget) is unaffected either way.
@@ -82,7 +80,7 @@ Reboot for it to take effect.
 
 ```bash
 cd ~/sleepcast
-python3 -m venv .venv
+python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
@@ -166,7 +164,7 @@ Once a file is selected, the playback screen shows the title, elapsed/total time
 - **A** — toggle play/pause
 - **Left / Right** — skip backward/forward 15 seconds
 - **Up / Down** — volume, shown as a brief popup
-- **B** — back to the file browser (playback continues)
+- **B** — stop playback and go back to the file browser
 
 ## Project layout
 
@@ -175,7 +173,6 @@ src/            Application code (see docstrings in each file)
 assets/         Fonts used by the UI
 scripts/        Deployment helpers (sync_library.sh)
 Sleep-cast.md   Living design doc: full feature spec, rationale, open items
-bluetooth-airpods-integration.md   Hardware-verified BlueZ/PipeWire/AirPods findings
 sleepcast.service   systemd user unit (see "Running it" above)
 ```
 
