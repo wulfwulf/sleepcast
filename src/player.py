@@ -24,8 +24,14 @@ class AudioPlayer:
     """Wrapper around mpv for audio playback."""
     
     # Skip/seek amounts in seconds
-    SKIP_FORWARD = 15
-    SKIP_BACKWARD = 15
+    SKIP_NORMAL = 60
+    SKIP_FAST = 5 * 60
+    # Pressing left/right FAST_PRESS_COUNT times within FAST_PRESS_WINDOW
+    # seconds switches to SKIP_FAST steps, which stay active until neither
+    # direction has been pressed for FAST_IDLE_TIMEOUT seconds.
+    FAST_PRESS_COUNT = 4
+    FAST_PRESS_WINDOW = 3.0
+    FAST_IDLE_TIMEOUT = 2.0
     
     def __init__(self):
         """Initialize the mpv player."""
@@ -33,6 +39,8 @@ class AudioPlayer:
         self.current_file = None
         self.is_paused = True
         self.last_duration = 0.0  # Track previous duration to detect finish
+        self._skip_presses = []  # Monotonic timestamps of recent skip presses
+        self._fast_skip = False
     
     def load_file(self, file_path):
         """
@@ -91,22 +99,36 @@ class AudioPlayer:
         else:
             self.pause()
     
+    def _next_skip_amount(self):
+        """Register a skip press and return how many seconds it should move."""
+        now = time.monotonic()
+        if self._skip_presses and now - self._skip_presses[-1] > self.FAST_IDLE_TIMEOUT:
+            self._fast_skip = False
+        self._skip_presses = [t for t in self._skip_presses if now - t <= self.FAST_PRESS_WINDOW]
+        self._skip_presses.append(now)
+        if not self._fast_skip and len(self._skip_presses) >= self.FAST_PRESS_COUNT:
+            self._fast_skip = True
+            print(f"[player] fast skip on ({self.SKIP_FAST}s steps)")
+        return self.SKIP_FAST if self._fast_skip else self.SKIP_NORMAL
+
     def skip_forward(self):
-        """Skip forward by SKIP_FORWARD seconds."""
+        """Skip forward by SKIP_NORMAL seconds (SKIP_FAST when pressed rapidly)."""
+        amount = self._next_skip_amount()
         if self.player and not self.is_playback_finished():
             try:
                 current_pos = self.get_current_position()
-                self.player.seek(current_pos + self.SKIP_FORWARD, reference="absolute")
+                self.player.seek(current_pos + amount, reference="absolute")
             except:
                 pass
     
     def skip_backward(self):
-        """Skip backward by SKIP_BACKWARD seconds."""
+        """Skip backward by SKIP_NORMAL seconds (SKIP_FAST when pressed rapidly)."""
+        amount = self._next_skip_amount()
         if self.player and not self.is_playback_finished():
             try:
                 current_pos = self.get_current_position()
                 # Don't go below 0
-                new_pos = max(0, current_pos - self.SKIP_BACKWARD)
+                new_pos = max(0, current_pos - amount)
                 self.player.seek(new_pos, reference="absolute")
             except:
                 pass

@@ -12,7 +12,7 @@ Only 8 of the HAT's 12 buttons are used:
 | Button | Action |
 |---|---|
 | D-pad Up / Down | Move selection in a list; adjust volume during playback |
-| D-pad Left / Right | (unused in menus); skip backward/forward 15s during playback |
+| D-pad Left / Right | (unused in menus); skip backward/forward 60s during playback (5 min after 4 quick presses) |
 | A | Confirm — enter a folder, play a file, select a menu option |
 | B | Cancel — go back |
 | Select + Start (together) | Exit the application (main menu only) |
@@ -174,7 +174,7 @@ Pairing/trust persists across reboots. On startup, the app automatically tries t
 Once a file is selected, the playback screen shows the title, elapsed/total time, and a progress bar.
 
 - **A** — toggle play/pause
-- **Left / Right** — skip backward/forward 15 seconds
+- **Left / Right** — skip backward/forward 60 seconds. Pressing either 4 times within 3 seconds switches to 5-minute steps, which last until neither has been pressed for 2 seconds
 - **Up / Down** — volume, shown as a brief popup
 - **B** — stop playback and go back to the file browser
 
