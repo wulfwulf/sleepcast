@@ -4,6 +4,7 @@ state/
 
 # Music library (synced directly to the Pi via scripts/sync_library.sh, not git)
 library/
+backups/
 
 # Audio
 #*.mp3
@@ -163,6 +164,7 @@ activemq-data/
 .env
 .envrc
 .venv
+.venv-importer/
 env/
 venv/
 ENV/

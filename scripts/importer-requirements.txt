@@ -1,0 +1,7 @@
+# Desktop-only dependencies for scripts/import_playlist.py (not installed on the Pi).
+# Install into .venv-importer:
+#   python3 -m venv .venv-importer && .venv-importer/bin/pip install -r scripts/importer-requirements.txt
+# Also needs ffmpeg from the system: sudo dnf install ffmpeg-free
+yt-dlp[default]
+deno
+pyyaml>=6.0

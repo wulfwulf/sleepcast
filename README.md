@@ -120,6 +120,32 @@ scripts/sync_library.sh --delete       # also remove files on the Pi you've dele
 
 The library lives at `~/sleepcast/library` on the Pi, organized as folders of `.mp3`/`.m4a`/`.flac`/`.wav` files — any folder depth is supported, and the folder structure is exactly what you'll navigate on-device.
 
+### Importing from YouTube
+
+`scripts/import_playlist.py` fills `library/` from a YouTube playlist (public or unlisted). It downloads each video's audio as `.m4a`, and Claude sorts it into folders: one per creator, with subfolders per game or series once a creator has at least two of them (their other videos then go in `Misc/`), and a `01 - `, `02 - `, … release-order prefix for videos that form a series. It shows the plan and asks before changing anything. Re-running it on the same playlist only picks up videos added since the last run.
+
+One-time setup on the desktop:
+
+```bash
+sudo dnf install ffmpeg-free
+python3 -m venv .venv-importer
+.venv-importer/bin/pip install -r scripts/importer-requirements.txt
+```
+
+The cataloging runs through Claude Code in headless mode (`claude -p`), so it uses your Claude subscription. No API key is needed. The script finds the `claude` command on your PATH, or the copy bundled with the VS Code extension; set `SLEEPCAST_CLAUDE=/path/to/claude` to point it elsewhere.
+
+Usage:
+
+```bash
+scripts/import_playlist.py "https://www.youtube.com/playlist?list=..."   # preview, then [y]es / [e]dit / [N]o
+scripts/import_playlist.py "<url>" --sync          # also sync to the Pi afterwards (rpz-cable, with --delete)
+scripts/import_playlist.py --relayout              # re-apply names after hand-editing state/library_index.yaml
+```
+
+**Age-restricted videos** need a logged-in YouTube account. Export the account's cookies to `state/youtube_cookies.txt` (Netscape format): open a private window, log in to YouTube, export the youtube.com cookies with a "cookies.txt" browser extension, then close the private window without logging out. The login is only used to retry videos that fail with an age check. Without the file, those videos are skipped and picked up on a later run.
+
+`[e]dit` opens the plan in `$EDITOR`, where you can change a video's creator, group, or title, or whether a group is numbered. Everything the importer knows is in `state/library_index.yaml`, and file names are always derived from it. To fix the catalog later, edit that file and run `--relayout`.
+
 ## Running it
 
 Install the app as a user-level systemd service so it starts on boot and restarts if it crashes:
