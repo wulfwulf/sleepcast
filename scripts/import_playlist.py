@@ -36,10 +36,12 @@ if Path(sys.prefix).resolve() != VENV.resolve():
 
 import argparse
 import json
+import random
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections import defaultdict
 
 import yaml
@@ -60,6 +62,10 @@ RELAYOUT_TMP = STATE / "relayout"
 CLAUDE_TIMEOUT = 600        # seconds per request
 CLASSIFY_CHUNK = 40         # new videos per Claude request
 DESCRIPTION_CHARS = 800     # descriptions are mostly links/sponsors past this point
+# Random pauses (seconds) between YouTube requests, so a big import doesn't look
+# like a bot and get the connection blocked ("Sign in to confirm you're not a bot")
+METADATA_PAUSE = (2, 6)
+DOWNLOAD_PAUSE = (10, 30)
 MISC_FOLDER = "Misc"
 
 # deno (yt-dlp's JS runtime for YouTube) is installed into the venv's bin/
@@ -139,6 +145,20 @@ YDL_BASE = {"quiet": True, "no_warnings": True}
 UNAVAILABLE_TITLES = {"[Private video]", "[Deleted video]"}
 
 
+class BotCheckError(Exception):
+    """YouTube has flagged this connection; further requests would only fail too."""
+
+
+def pause(seconds_range):
+    time.sleep(random.uniform(*seconds_range))
+
+
+def check_bot_block(error):
+    if "not a bot" in str(error):
+        raise BotCheckError("YouTube is blocking this connection as a bot. "
+                            "Wait a few hours (or restart the router for a new IP) and run again.") from error
+
+
 def run_ydl(opts, action):
     """Runs action(ydl), retrying once with the YouTube login if the video is age-restricted."""
     try:
@@ -166,11 +186,14 @@ def fetch_metadata(video_ids):
     """Full metadata per video, skipping live/upcoming streams and failures."""
     result = {}
     for i, vid in enumerate(video_ids, start=1):
+        if i > 1:
+            pause(METADATA_PAUSE)
         print(f"  [{i}/{len(video_ids)}] fetching metadata for {vid}", flush=True)
         url = f"https://www.youtube.com/watch?v={vid}"
         try:
             info = run_ydl(YDL_BASE, lambda ydl: ydl.extract_info(url, download=False))
         except yt_dlp.utils.DownloadError as e:
+            check_bot_block(e)
             print(f"    skipped: {e}")
             continue
         if info.get("live_status") in ("is_live", "is_upcoming"):
@@ -203,6 +226,7 @@ def download_audio(vid):
     try:
         run_ydl(opts, lambda ydl: ydl.download([f"https://www.youtube.com/watch?v={vid}"]))
     except yt_dlp.utils.DownloadError as e:
+        check_bot_block(e)
         print(f"  download failed for {vid}: {e}")
         return None
     path = DOWNLOADS / f"{vid}.m4a"
@@ -444,9 +468,20 @@ def apply_plan(index, plan):
     target = merged_index(index, plan)
     staged = {}
     new_ids = list(plan["new"])
+    blocked = False
     for i, vid in enumerate(new_ids, start=1):
+        if blocked:
+            del target["videos"][vid]
+            continue
+        if i > 1:
+            pause(DOWNLOAD_PAUSE)
         print(f"\n[{i}/{len(new_ids)}] downloading {plan['new'][vid]['title']}")
-        path = download_audio(vid)
+        try:
+            path = download_audio(vid)
+        except BotCheckError as e:
+            # Keep what's downloaded so far; the rest is picked up by the next run
+            print(f"\n{e}")
+            blocked, path = True, None
         if path:
             staged[vid] = path
         else:
@@ -502,39 +537,45 @@ def main():
         save_index(index)
     else:
         check_tools()
-        print("Reading playlist...")
-        entries = list_playlist(args.url)
-        new_ids = [e["id"] for e in entries if e["id"] not in index["videos"]]
-        new_ids = list(dict.fromkeys(new_ids))
-        print(f"{len(entries)} videos in playlist, {len(new_ids)} not imported yet.")
-        if not new_ids:
-            if args.sync:
-                sync(args.sync)
-            return
-
-        new_meta = fetch_metadata(new_ids)
-        if not new_meta:
-            return
-        assigned, groups, regrouped = classify(new_meta, index)
-        plan = build_plan(new_meta, assigned, groups, regrouped)
-
-        while True:
-            if not print_preview(index, merged_index(index, plan)):
-                return
-            if args.yes:
-                break
-            answer = input("\nApply? [y]es / [e]dit / [N]o: ").strip().lower()
-            if answer == "y":
-                break
-            if answer == "e":
-                plan = edit_plan(plan)
-                continue
-            print("Nothing changed.")
-            return
-        apply_plan(index, plan)
+        try:
+            import_playlist(args, index)
+        except BotCheckError as e:
+            sys.exit(str(e))
 
     if args.sync:
         sync(args.sync)
+
+
+def import_playlist(args, index):
+    """Imports the playlist's new videos: metadata, cataloging, preview/confirm, download."""
+    print("Reading playlist...")
+    entries = list_playlist(args.url)
+    new_ids = [e["id"] for e in entries if e["id"] not in index["videos"]]
+    new_ids = list(dict.fromkeys(new_ids))
+    print(f"{len(entries)} videos in playlist, {len(new_ids)} not imported yet.")
+    if not new_ids:
+        return
+
+    new_meta = fetch_metadata(new_ids)
+    if not new_meta:
+        return
+    assigned, groups, regrouped = classify(new_meta, index)
+    plan = build_plan(new_meta, assigned, groups, regrouped)
+
+    while True:
+        if not print_preview(index, merged_index(index, plan)):
+            return
+        if args.yes:
+            break
+        answer = input("\nApply? [y]es / [e]dit / [N]o: ").strip().lower()
+        if answer == "y":
+            break
+        if answer == "e":
+            plan = edit_plan(plan)
+            continue
+        print("Nothing changed.")
+        return
+    apply_plan(index, plan)
 
 
 if __name__ == "__main__":
